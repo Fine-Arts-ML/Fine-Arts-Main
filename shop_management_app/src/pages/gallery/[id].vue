@@ -11,7 +11,12 @@ import {
   Loader2,
   ArrowLeft,
   LayoutGrid,
+  Heart,
+  MessageSquare,
 } from 'lucide-vue-next'
+import LikeButton from '~/components/gallery/LikeButton.vue'
+import ClaimButton from '~/components/gallery/ClaimButton.vue'
+import AnnotationPanel from '~/components/gallery/AnnotationPanel.vue'
 
 // Auth
 const { isGuest } = useAuth()
@@ -33,6 +38,46 @@ const error = ref<string | null>(null)
 // Modal state
 const showModal = ref(false)
 const showLargePreview = ref(false)
+
+// Annotation panel state
+const showAnnotationPanel = ref(false)
+const annotationTargetImage = ref<{ fileId: number; fileName: string } | null>(null)
+
+// Like/Claim states per image
+const imageLikes = ref<Record<number, number>>({})
+const imageClaims = ref<Record<number, { status: string; id: number } | null>>({})
+
+// Open annotation panel for an image
+function openAnnotationPanel(image: any) {
+  annotationTargetImage.value = {
+    fileId: image.fileId,
+    fileName: image.fileName || 'Image',
+  }
+  showAnnotationPanel.value = true
+}
+
+// Close annotation panel
+function closeAnnotationPanel() {
+  showAnnotationPanel.value = false
+  annotationTargetImage.value = null
+}
+
+// Refresh likes/claims for an image
+async function refreshImageStatus(fileId: number) {
+  try {
+    const likes = await $fetch(`/api/galleries/${galleryId.value}/images/${fileId}/likes`)
+    imageLikes.value[fileId] = likes.length
+    
+    const claims = await $fetch(`/api/galleries/${galleryId.value}/images/${fileId}/claims`)
+    if (claims.length > 0) {
+      imageClaims.value[fileId] = { status: claims[0].status, id: claims[0].id }
+    } else {
+      imageClaims.value[fileId] = null
+    }
+  } catch (err) {
+    console.error('Failed to refresh image status:', err)
+  }
+}
 
 // Preview URL helper
 function getPreviewUrl(fileId: number, size: number = 512): string {
@@ -222,15 +267,44 @@ function getImageMainCaption(captions: any[]): string | null {
             class="group cursor-pointer rounded-xl overflow-hidden bg-card border shadow-sm hover:shadow-md transition-shadow flex flex-col"
             @click="openImage(index)"
           >
-            <div class="aspect-square overflow-hidden flex-shrink-0">
+            <div class="aspect-square overflow-hidden flex-shrink-0 relative">
               <img
                 :src="getPreviewUrl(image.fileId, 512)"
                 :alt="image.captions?.[0]?.caption"
                 class="w-full h-full object-cover group-hover:scale-105 transition-transform duration-200"
               />
+              <!-- Action buttons overlay on hover -->
+              <div class="absolute bottom-2 left-2 right-2 flex gap-1 opacity-0 group-hover:opacity-100 transition-opacity">
+                <LikeButton
+                  :gallery-id="galleryId"
+                  :file-id="image.fileId"
+                  @update="refreshImageStatus(image.fileId)"
+                />
+                <ClaimButton
+                  :gallery-id="galleryId"
+                  :file-id="image.fileId"
+                  :claim-status="imageClaims[image.fileId]?.status || null"
+                  @update="refreshImageStatus(image.fileId)"
+                />
+                <button
+                  @click.stop="openAnnotationPanel(image)"
+                  class="annotation-btn"
+                  title="Open annotation chat"
+                >
+                  <MessageSquare class="w-4 h-4" />
+                </button>
+              </div>
             </div>
             <div class="p-4 flex flex-col flex-1">
-
+              <!-- Status bar -->
+              <div class="flex items-center gap-2 mb-2">
+                <span v-if="imageLikes[image.fileId]" class="status-indicator like-indicator">
+                  <Heart class="w-3 h-3" /> {{ imageLikes[image.fileId] }}
+                </span>
+                <span v-if="imageClaims[image.fileId]" class="status-indicator claim-indicator" :class="'status-' + imageClaims[image.fileId].status">
+                  {{ imageClaims[image.fileId].status }}
+                </span>
+              </div>
               <p v-if="getImageMainCaption(image.captions)" class="text-sm text-muted-foreground mt-1">
                 {{ getImageMainCaption(image.captions) }}
               </p>
@@ -369,6 +443,16 @@ function getImageMainCaption(captions: any[]): string | null {
         </div>
       </Transition>
     </Teleport>
+
+    <!-- Annotation Panel -->
+    <AnnotationPanel
+      v-if="showAnnotationPanel && annotationTargetImage"
+      :gallery-id="galleryId"
+      :image-id="annotationTargetImage.fileId"
+      :file-name="annotationTargetImage.fileName"
+      :is-open="showAnnotationPanel"
+      @close="closeAnnotationPanel"
+    />
   </div>
 </template>
 
@@ -395,5 +479,72 @@ function getImageMainCaption(captions: any[]): string | null {
   -webkit-line-clamp: 2;
   -webkit-box-orient: vertical;
   overflow: hidden;
+}
+
+/* Like/Claim status indicators */
+.status-indicator {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-size: 11px;
+  font-weight: 500;
+  padding: 2px 8px;
+  border-radius: 10px;
+}
+
+.like-indicator {
+  background: #ffe5e5;
+  color: #e74c3c;
+}
+
+.claim-indicator {
+  text-transform: capitalize;
+}
+
+.claim-indicator.status-pending {
+  background: #fff3cd;
+  color: #856404;
+}
+
+.claim-indicator.status-claimed {
+  background: #d4edda;
+  color: #155724;
+}
+
+.claim-indicator.status-declined {
+  background: #f8d7da;
+  color: #721c24;
+}
+
+/* Annotation button */
+.annotation-btn {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  background: rgba(0, 0, 0, 0.7);
+  color: white;
+  border: none;
+  border-radius: 6px;
+  cursor: pointer;
+  transition: background 0.2s ease;
+}
+
+.annotation-btn:hover {
+  background: rgba(0, 0, 0, 0.9);
+}
+
+.badge-count {
+  position: absolute;
+  top: -4px;
+  right: -4px;
+  background: #e74c3c;
+  color: white;
+  font-size: 10px;
+  padding: 1px 4px;
+  border-radius: 8px;
+  min-width: 16px;
+  text-align: center;
 }
 </style>
