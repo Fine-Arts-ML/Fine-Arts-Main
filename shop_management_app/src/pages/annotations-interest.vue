@@ -17,14 +17,6 @@
       </button>
     </div>
 
-    <!-- Stats Cards -->
-    <StatsCards
-      :total-likes="stats.totalLikes"
-      :pending-claims="stats.pendingClaims"
-      :claimed-claims="stats.claimedClaims"
-      :declined-claims="stats.declinedClaims"
-      :unanswered-annotations="stats.unansweredAnnotations"
-    />
 
     <!-- Filter Bar -->
     <FilterBar
@@ -35,6 +27,16 @@
       @reset="handleReset"
       @mark-read="interest.markAllRead()"
     />
+
+    <!-- Stats Cards -->
+    <StatsCards
+      :total-likes="stats.totalLikes"
+      :pending-claims="stats.pendingClaims"
+      :claimed-claims="stats.claimedClaims"
+      :declined-claims="stats.declinedClaims"
+      :unanswered-annotations="stats.unansweredAnnotations"
+    />
+
 
     <!-- Activity Table -->
     <ActivityTable
@@ -129,14 +131,17 @@ watch(
   { deep: true }
 )
 
-// Stats
-const stats = computed(() => ({
-  totalLikes: interest.activity.value.filter(a => a.type === 'like').length,
-  pendingClaims: interest.activity.value.filter(a => a.type === 'claim' && a.status === 'pending').length,
-  claimedClaims: interest.activity.value.filter(a => a.type === 'claim' && a.status === 'claimed').length,
-  declinedClaims: interest.activity.value.filter(a => a.type === 'claim' && a.status === 'declined').length,
-  unansweredAnnotations: interest.activity.value.reduce((sum, a) => sum + (a.unansweredCount || 0), 0),
-}))
+// Stats — updated for aggregated types[] and claimStatuses[] arrays
+const stats = computed(() => {
+  const act = interest.activity.value
+  return {
+    totalLikes: act.filter(a => a.types.includes('like')).length,
+    pendingClaims: act.filter(a => a.types.includes('claim') && a.claimStatuses.includes('pending')).length,
+    claimedClaims: act.filter(a => a.types.includes('claim') && a.claimStatuses.includes('claimed')).length,
+    declinedClaims: act.filter(a => a.types.includes('claim') && a.claimStatuses.includes('declined')).length,
+    unansweredAnnotations: act.reduce((sum: number, a: any) => sum + (a.unansweredCount || 0), 0),
+  }
+})
 
 // Reply modal
 const showReplyModal = ref(false)
@@ -162,7 +167,8 @@ async function handleReset() {
 }
 
 async function handleStatusUpdate(activity: ActivityItem, newStatus: string) {
-  if (activity.type === 'claim') {
+  // Check if the activity has claim types
+  if (activity.types.includes('claim')) {
     await interest.fetchActivity()
   }
 }

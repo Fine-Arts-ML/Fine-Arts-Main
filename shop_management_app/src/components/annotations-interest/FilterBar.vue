@@ -103,7 +103,6 @@
         >
           Reset
         </button>
-        <span class="text-xs text-muted-foreground ml-2">Filters apply automatically</span>
       </div>
     </div>
   </div>

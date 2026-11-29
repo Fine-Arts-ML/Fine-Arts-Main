@@ -177,7 +177,8 @@ export interface ClaimWithUser {
 /** Unified activity item for the dashboard */
 export interface ActivityItem {
   id: number
-  type: 'like' | 'claim' | 'annotation'
+  types: ('like' | 'claim' | 'annotation')[]  // aggregated activity types
+  claimStatuses: ('pending' | 'claimed' | 'declined')[]  // claim statuses only
   galleryId: number
   galleryName: string
   fileId: number
@@ -186,9 +187,9 @@ export interface ActivityItem {
   userId: number
   userName: string
   displayName: string
-  status?: 'pending' | 'claimed' | 'declined'  // for claims
   annotationsCount?: number
   unansweredCount?: number
+  latestCreatedAt: string
   createdAt: string
 }
 

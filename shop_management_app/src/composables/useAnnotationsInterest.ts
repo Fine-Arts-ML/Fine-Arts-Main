@@ -44,15 +44,31 @@ export function useAnnotationsInterest(): UseAnnotationsInterestReturn {
     unansweredOnly: false,
   })
 
-  // Stats computed properties
+  // Stats computed properties — count rows that contain the respective types/statuses
   const stats = computed(() => {
     const act = activity.value
     return {
-      totalLikes: computed(() => act.filter(a => a.type === 'like').length),
-      pendingClaims: computed(() => act.filter(a => a.type === 'claim' && a.status === 'pending').length),
-      claimedClaims: computed(() => act.filter(a => a.type === 'claim' && a.status === 'claimed').length),
-      declinedClaims: computed(() => act.filter(a => a.type === 'claim' && a.status === 'declined').length),
-      unansweredAnnotations: computed(() => act.reduce((sum, a) => sum + (a.unansweredCount || 0), 0)),
+      totalLikes: computed(() =>
+        act.filter(a => a.types.includes('like')).length
+      ),
+      pendingClaims: computed(() =>
+        act.filter(a =>
+          a.types.includes('claim') && a.claimStatuses.includes('pending')
+        ).length
+      ),
+      claimedClaims: computed(() =>
+        act.filter(a =>
+          a.types.includes('claim') && a.claimStatuses.includes('claimed')
+        ).length
+      ),
+      declinedClaims: computed(() =>
+        act.filter(a =>
+          a.types.includes('claim') && a.claimStatuses.includes('declined')
+        ).length
+      ),
+      unansweredAnnotations: computed(() =>
+        act.reduce((sum, a) => sum + (a.unansweredCount || 0), 0)
+      ),
       totalActivity: computed(() => act.length),
     }
   })
@@ -80,15 +96,16 @@ export function useAnnotationsInterest(): UseAnnotationsInterestReturn {
         params.hasAnnotations = String(filters.value.hasAnnotations)
       }
 
-      const result = await $fetch<ActivityItem[]>('/api/annotations-interest/activity', {
+      const result = await $fetch<any[]>('/api/annotations-interest/activity', {
         params,
       })
 
       // Map raw DB rows to ActivityItem interface
-      // Note: Drizzle ORM's db.execute(sql.raw()) preserves column alias case (camelCase)
+      // NOTE: aggregated rows use 'id' as the latest createdAt timestamp
       activity.value = result.map((row: any) => ({
-        id: Number(row.id),
-        type: row.type as ActivityItem['type'],
+        id: Number(row.id ?? 0),
+        types: (row.types || row.activityTypes || []) as ('like' | 'claim' | 'annotation')[],
+        claimStatuses: (row.claimStatuses || []) as ('pending' | 'claimed' | 'declined')[],
         galleryId: Number(row.galleryId),
         galleryName: row.galleryName || '',
         fileId: Number(row.fileId),
@@ -97,10 +114,10 @@ export function useAnnotationsInterest(): UseAnnotationsInterestReturn {
         userId: Number(row.userId),
         userName: row.userName || '',
         displayName: row.displayName || '',
-        status: row.status as ActivityItem['status'] | undefined,
         annotationsCount: Number(row.annotationsCount || 0),
         unansweredCount: Number(row.unansweredCount || 0),
-        createdAt: row.createdAt,
+        latestCreatedAt: row.latestCreatedAt || row.createdAt || new Date().toISOString(),
+        createdAt: row.latestCreatedAt || row.createdAt || new Date().toISOString(),
       }))
     } catch (err: any) {
       error.value = err.statusMessage || 'Failed to fetch activity'

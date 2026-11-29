@@ -30,7 +30,7 @@
         <tbody>
           <tr
             v-for="item in activity"
-            :key="item.id + '-' + item.type"
+            :key="item.fileId + '-' + item.userId"
             class="border-b border-border hover:bg-muted/50 transition-colors"
           >
             <!-- Gallery -->
@@ -70,51 +70,62 @@
               </div>
             </td>
 
-            <!-- Type badge -->
+            <!-- Type badges — aggregated -->
             <td class="px-4 py-3">
-              <span
-                v-if="item.type === 'like'"
-                class="rounded-full px-2.5 py-0.5 text-xs font-medium bg-pink-100 text-pink-800 dark:bg-pink-900/30 dark:text-pink-300"
-              >
-                <Heart class="w-3 h-3 inline mr-1" />Like
-              </span>
-              <span
-                v-else-if="item.type === 'claim' && item.status === 'pending'"
-                class="rounded-full px-2.5 py-0.5 text-xs font-medium bg-yellow-100 text-yellow-800 dark:bg-yellow-900/30 dark:text-yellow-300"
-              >
-                <Clock class="w-3 h-3 inline mr-1" />Pending
-              </span>
-              <span
-                v-else-if="item.type === 'claim' && item.status === 'claimed'"
-                class="rounded-full px-2.5 py-0.5 text-xs font-medium bg-green-100 text-green-800 dark:bg-green-900/30 dark:text-green-300"
-              >
-                <Check class="w-3 h-3 inline mr-1" />Claimed
-              </span>
-              <span
-                v-else-if="item.type === 'claim' && item.status === 'declined'"
-                class="rounded-full px-2.5 py-0.5 text-xs font-medium bg-red-100 text-red-800 dark:bg-red-900/30 dark:text-red-300"
-              >
-                <X class="w-3 h-3 inline mr-1" />Declined
-              </span>
-              <span
-                v-else-if="item.type === 'annotation'"
-                class="rounded-full px-2.5 py-0.5 text-xs font-medium bg-blue-100 text-blue-800 dark:bg-blue-900/30 dark:text-blue-300"
-              >
-                <MessageSquare class="w-3 h-3 inline mr-1" />Annotation
-              </span>
-              <span
-                v-else
-                class="rounded-full px-2.5 py-0.5 text-xs font-medium bg-gray-100 text-gray-800 dark:bg-gray-800 dark:text-gray-300"
-              >
-                {{ item.type }}
-              </span>
+              <div class="flex flex-wrap gap-1">
+                <!-- Like badge -->
+                <span
+                  v-if="item.types.includes('like')"
+                  class="rounded-full px-2.5 py-0.5 text-xs font-medium bg-pink-100 text-pink-800 dark:bg-pink-900/30 dark:text-pink-300 inline-flex items-center"
+                >
+                  <Heart class="w-3 h-3 inline mr-1" />Like
+                </span>
+
+                <!-- Claim status badges — one per status -->
+                <template v-for="cs in item.claimStatuses" :key="cs">
+                  <span
+                    v-if="cs === 'pending'"
+                    class="rounded-full px-2.5 py-0.5 text-xs font-medium bg-yellow-100 text-yellow-800 dark:bg-yellow-900/30 dark:text-yellow-300 inline-flex items-center"
+                  >
+                    <Clock class="w-3 h-3 inline mr-1" />Pending
+                  </span>
+                  <span
+                    v-else-if="cs === 'claimed'"
+                    class="rounded-full px-2.5 py-0.5 text-xs font-medium bg-green-100 text-green-800 dark:bg-green-900/30 dark:text-green-300 inline-flex items-center"
+                  >
+                    <Check class="w-3 h-3 inline mr-1" />Claimed
+                  </span>
+                  <span
+                    v-else-if="cs === 'declined'"
+                    class="rounded-full px-2.5 py-0.5 text-xs font-medium bg-red-100 text-red-800 dark:bg-red-900/30 dark:text-red-300 inline-flex items-center"
+                  >
+                    <X class="w-3 h-3 inline mr-1" />Declined
+                  </span>
+                </template>
+
+                <!-- Annotation badge -->
+                <span
+                  v-if="item.types.includes('annotation')"
+                  class="rounded-full px-2.5 py-0.5 text-xs font-medium bg-blue-100 text-blue-800 dark:bg-blue-900/30 dark:text-blue-300 inline-flex items-center"
+                >
+                  <MessageSquare class="w-3 h-3 inline mr-1" />Annotation
+                </span>
+
+                <!-- Fallback if no recognized types at all -->
+                <span
+                  v-if="!item.types || item.types.length === 0"
+                  class="rounded-full px-2.5 py-0.5 text-xs font-medium bg-gray-100 text-gray-800 dark:bg-gray-800 dark:text-gray-300"
+                >
+                  Unknown
+                </span>
+              </div>
             </td>
 
-            <!-- Status (for claims) -->
+            <!-- Status dropdown — only when claims exist without annotations -->
             <td class="px-4 py-3">
-              <div v-if="item.type === 'claim'">
+              <div v-if="item.types.includes('claim') && !item.types.includes('annotation')">
                 <select
-                  :value="item.status"
+                  :value="item.claimStatuses[0]"
                   @change="handleStatusChange(item, $event)"
                   class="text-xs rounded-full px-2.5 py-0.5 font-medium border border-border bg-background"
                 >
@@ -145,7 +156,7 @@
             <td class="px-4 py-3">
               <div class="flex items-center gap-2">
                 <button
-                  v-if="item.type === 'annotation' || (item.annotationsCount && item.annotationsCount > 0)"
+                  v-if="item.types.includes('annotation') || (item.annotationsCount && item.annotationsCount > 0)"
                   @click="$emit('reply', item)"
                   class="h-8 px-2 bg-card border border-border rounded-md text-xs font-medium text-foreground hover:bg-muted transition-colors flex items-center gap-1"
                 >
