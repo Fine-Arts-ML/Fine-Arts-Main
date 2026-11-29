@@ -1,0 +1,173 @@
+<!-- Annotations & Interest Dashboard Page -->
+<template>
+  <div class="p-6 max-w-7xl mx-auto">
+    <!-- Header -->
+    <div class="flex items-center justify-between mb-6">
+      <div>
+        <h1 class="text-2xl font-semibold text-foreground">Annotations & Interest</h1>
+        <p class="text-sm text-muted-foreground mt-1">Track and respond to guest activity across your galleries</p>
+      </div>
+      <button
+        @click="refreshAll"
+        :disabled="loading"
+        class="h-9 px-3 bg-card border border-border rounded-md text-sm font-medium text-foreground hover:bg-muted transition-colors disabled:opacity-50 flex items-center gap-2"
+      >
+        <RefreshCw :class="{ 'animate-spin': loading }" class="w-4 h-4" />
+        Refresh
+      </button>
+    </div>
+
+    <!-- Stats Cards -->
+    <StatsCards
+      :total-likes="stats.totalLikes"
+      :pending-claims="stats.pendingClaims"
+      :claimed-claims="stats.claimedClaims"
+      :declined-claims="stats.declinedClaims"
+      :unanswered-annotations="stats.unansweredAnnotations"
+    />
+
+    <!-- Filter Bar -->
+    <FilterBar
+      :filters="filters"
+      :galleries="galleries"
+      :guests="guests"
+      :loading="loading"
+      @reset="handleReset"
+      @mark-read="interest.markAllRead()"
+    />
+
+    <!-- Activity Table -->
+    <ActivityTable
+      :activity="activity"
+      :loading="loading"
+      @reply="openReplyModal"
+      @update-status="handleStatusUpdate"
+    />
+
+    <!-- Reply Modal -->
+    <AnnotationReplyModal
+      :open="showReplyModal"
+      :annotation="selectedAnnotation"
+      @close="showReplyModal = false"
+      @send="handleReply"
+    />
+
+    <!-- Error toast -->
+    <div
+      v-if="interest.error"
+      class="fixed bottom-4 right-4 bg-destructive text-destructive-foreground px-4 py-3 rounded-lg shadow-lg max-w-md"
+    >
+      <p class="text-sm">{{ interest.error }}</p>
+      <button @click="interest.error = null" class="text-xs mt-2 underline">Dismiss</button>
+    </div>
+  </div>
+</template>
+
+<script setup lang="ts">
+import { ref, computed, onMounted, watch } from 'vue'
+import { RefreshCw } from 'lucide-vue-next'
+import { useAnnotationsInterest } from '@/composables/useAnnotationsInterest'
+import type { ActivityItem } from '@/lib/annotations-schema'
+import { useRoute, useRouter } from 'vue-router'
+import StatsCards from '@/components/annotations-interest/StatsCards.vue'
+import FilterBar from '@/components/annotations-interest/FilterBar.vue'
+import ActivityTable from '@/components/annotations-interest/ActivityTable.vue'
+import AnnotationReplyModal from '@/components/annotations-interest/AnnotationReplyModal.vue'
+
+definePageMeta({ middleware: 'admin' })
+
+const route = useRoute()
+const router = useRouter()
+
+const interest = useAnnotationsInterest()
+const loading = computed(() => interest.loading.value)
+
+// Create local computed refs so Vue templates receive the unwrapped values
+const activity = computed(() => interest.activity.value)
+const guests = computed(() => interest.guests.value)
+const filters = computed({
+  get: () => interest.filters.value,
+  set: (value: typeof interest.filters.value) => {
+    interest.filters.value = value
+  },
+})
+
+// Fetch user's galleries
+const galleries = ref<Array<{ id: number; name: string }>>([])
+
+// Load data function
+async function loadData() {
+  try {
+    galleries.value = await $fetch('/api/galleries')
+  } catch (e) {
+    console.error('Failed to fetch galleries:', e)
+  }
+  await Promise.all([
+    interest.fetchActivity(),
+    interest.fetchGuests(),
+  ])
+}
+
+onMounted(() => {
+  loadData()
+})
+
+// Watch for route changes (handles navigation back to this page)
+watch(
+  () => route.fullPath,
+  () => {
+    loadData()
+  }
+)
+
+// Auto-apply filters when they change
+watch(
+  () => interest.filters.value,
+  () => {
+    interest.fetchActivity()
+  },
+  { deep: true }
+)
+
+// Stats
+const stats = computed(() => ({
+  totalLikes: interest.activity.value.filter(a => a.type === 'like').length,
+  pendingClaims: interest.activity.value.filter(a => a.type === 'claim' && a.status === 'pending').length,
+  claimedClaims: interest.activity.value.filter(a => a.type === 'claim' && a.status === 'claimed').length,
+  declinedClaims: interest.activity.value.filter(a => a.type === 'claim' && a.status === 'declined').length,
+  unansweredAnnotations: interest.activity.value.reduce((sum, a) => sum + (a.unansweredCount || 0), 0),
+}))
+
+// Reply modal
+const showReplyModal = ref(false)
+const selectedAnnotation = ref<ActivityItem | null>(null)
+
+function openReplyModal(activity: ActivityItem) {
+  selectedAnnotation.value = activity
+  showReplyModal.value = true
+}
+
+async function handleReply(message: string) {
+  if (selectedAnnotation.value) {
+    await interest.replyToAnnotation(selectedAnnotation.value.id, message)
+    showReplyModal.value = false
+    await interest.fetchActivity()
+  }
+}
+
+async function handleReset() {
+  interest.resetFilters()
+  await interest.fetchActivity()
+  await interest.fetchGuests()
+}
+
+async function handleStatusUpdate(activity: ActivityItem, newStatus: string) {
+  if (activity.type === 'claim') {
+    await interest.fetchActivity()
+  }
+}
+
+async function refreshAll() {
+  await loadData()
+}
+</script>

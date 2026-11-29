@@ -6,7 +6,7 @@ import {
   // Sidebar section/menu icons (replacing emojis)
   Building2, Store, Folder, Link, BarChart3,
   GalleryVertical, ClipboardList, Tag, ScanLine,
-  PenTool, CheckSquare, RotateCw, Brain, FolderOpen, Users,
+  PenTool, CheckSquare, RotateCw, Brain, FolderOpen, Users, MessageSquare,
   // Guest sidebar icons
   Loader2, EyeOff,
 } from 'lucide-vue-next'
@@ -332,6 +332,17 @@ async function handleLogout() {
                     >
                       <ClipboardList class="w-4 h-4 opacity-80" />
                       <span class="text-sm font-normal">Gallery Management</span>
+                    </NuxtLink>
+                  </li>
+                  <li>
+                    <NuxtLink
+                      to="/annotations-interest"
+                      class="flex items-center gap-3 px-3 py-2 rounded-md transition-colors"
+                      active-class="bg-blue-100 dark:bg-blue-900/20 text-blue-700 dark:text-blue-300"
+                      inactive-class="text-gray-600 dark:text-gray-400 hover:bg-gray-50 dark:hover:bg-gray-700/50"
+                    >
+                      <MessageSquare class="w-4 h-4 opacity-80" />
+                      <span class="text-sm font-normal">Annotations & Interest</span>
                     </NuxtLink>
                   </li>
                 </div>

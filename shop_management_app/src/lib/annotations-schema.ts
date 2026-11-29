@@ -173,3 +173,29 @@ export interface ClaimWithUser {
   resolvedBy: number | null
   resolvedAt: string | null
 }
+
+/** Unified activity item for the dashboard */
+export interface ActivityItem {
+  id: number
+  type: 'like' | 'claim' | 'annotation'
+  galleryId: number
+  galleryName: string
+  fileId: number
+  fileName: string
+  previewUrl: string
+  userId: number
+  userName: string
+  displayName: string
+  status?: 'pending' | 'claimed' | 'declined'  // for claims
+  annotationsCount?: number
+  unansweredCount?: number
+  createdAt: string
+}
+
+/** Guest info for dropdown */
+export interface GuestInfo {
+  userId: number
+  userName: string
+  displayName: string
+  activityCount: number
+}
