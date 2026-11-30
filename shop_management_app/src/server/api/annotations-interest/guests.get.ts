@@ -18,9 +18,14 @@ export default defineEventHandler(async (event) => {
   const search = query.search ? String(query.search).replace(/'/g, "''") : ''
 
   // Build WHERE clause parts for the UNION subqueries
-  let galleryWhere = '1=1'
+  // Build per-table WHERE clauses for the UNION subqueries
+  let likesWhere = '1=1'
+  let claimsWhere = '1=1'
+  let annotationsWhere = '1=1'
   if (galleryId > 0) {
-    galleryWhere = `l.gallery_id = ${galleryId} OR c.gallery_id = ${galleryId} OR a.gallery_id = ${galleryId}`
+    likesWhere = `gallery_id = ${galleryId}`
+    claimsWhere = `gallery_id = ${galleryId}`
+    annotationsWhere = `gallery_id = ${galleryId}`
   }
 
   let searchWhere = ''
@@ -29,17 +34,17 @@ export default defineEventHandler(async (event) => {
   }
 
   const rows = await db.execute(sql.raw(`
-    SELECT 
+    SELECT
       sub.user_id AS "userId",
       COUNT(*)::integer AS "activityCount",
       MAX(ua.nextcloud_uid) AS "userName",
       MAX(ua.nextcloud_uid) AS "displayName"
     FROM (
-      SELECT user_id FROM bre_likes WHERE ${galleryWhere}
+      SELECT user_id FROM bre_likes WHERE ${likesWhere}
       UNION ALL
-      SELECT user_id FROM bre_claims WHERE ${galleryWhere}
+      SELECT user_id FROM bre_claims WHERE ${claimsWhere}
       UNION ALL
-      SELECT user_id FROM bre_annotations WHERE ${galleryWhere}
+      SELECT user_id FROM bre_annotations WHERE ${annotationsWhere}
     ) sub
     JOIN bre_user_accounts ua ON ua.id = sub.user_id
     WHERE 1=1 ${searchWhere}

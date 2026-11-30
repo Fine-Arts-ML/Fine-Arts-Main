@@ -24,6 +24,7 @@
       :galleries="galleries"
       :guests="guests"
       :loading="loading"
+      @update:filters="interest.filters.value = $event"
       @reset="handleReset"
       @mark-read="interest.markAllRead()"
     />
@@ -87,12 +88,17 @@ const loading = computed(() => interest.loading.value)
 // Create local computed refs so Vue templates receive the unwrapped values
 const activity = computed(() => interest.activity.value)
 const guests = computed(() => interest.guests.value)
-const filters = computed({
-  get: () => interest.filters.value,
-  set: (value: typeof interest.filters.value) => {
-    interest.filters.value = value
+const filters = computed(() => interest.filters.value)
+
+// Auto-fetch activity & guests when filters change (deep watch)
+watch(
+  () => interest.filters.value,
+  () => {
+    interest.fetchActivity()
+    interest.fetchGuests()
   },
-})
+  { deep: true }
+)
 
 // Fetch user's galleries
 const galleries = ref<Array<{ id: number; name: string }>>([])
@@ -120,15 +126,6 @@ watch(
   () => {
     loadData()
   }
-)
-
-// Auto-apply filters when they change
-watch(
-  () => interest.filters.value,
-  () => {
-    interest.fetchActivity()
-  },
-  { deep: true }
 )
 
 // Stats — updated for aggregated types[] and claimStatuses[] arrays

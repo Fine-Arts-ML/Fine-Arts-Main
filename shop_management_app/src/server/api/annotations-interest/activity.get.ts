@@ -14,10 +14,11 @@ export default defineEventHandler(async (event) => {
   const galleryId = query.galleryId ? parseInt(String(query.galleryId), 10) : 0
   const guestId = query.guestId ? parseInt(String(query.guestId), 10) : 0
   const search = query.search ? String(query.search).replace(/'/g, "''") : ''
+  const hasAnnotationsParam = query.hasAnnotations
 
   let w = '1=1'
   if (galleryId > 0) w += ` AND g.id = ${galleryId}`
-  if (guestId > 0) w += ` AND la.user_id = ${guestId}`
+  if (guestId > 0) w += ` AND la.id = ${guestId}`
   if (search.length > 0) w += ` AND (g.name ILIKE '%${search}%' OR la.nextcloud_uid ILIKE '%${search}%')`
 
   // Fetch likes
@@ -81,6 +82,21 @@ export default defineEventHandler(async (event) => {
   // Filter
   if (typeFilter !== 'all') rows = rows.filter(r => r.types.includes(typeFilter))
   if (statusFilter !== 'all') rows = rows.filter(r => r.claimStatuses.includes(statusFilter))
+
+  // Apply hasAnnotations filter
+  if (hasAnnotationsParam !== undefined && hasAnnotationsParam !== null) {
+    const hasAnnotations = hasAnnotationsParam === 'true' || hasAnnotationsParam === true
+    // Collect unique (gallery_id, file_id) pairs that have annotations
+    const annotationKeys = new Set(annotRaw.rows.map(r => `${r.gallery_id}-${r.file_id}`))
+    if (hasAnnotations) {
+      // Only show entries that have annotations
+      rows = rows.filter(r => annotationKeys.has(`${r.galleryId}-${r.fileId}`))
+    } else {
+      // Only show entries that do NOT have annotations
+      rows = rows.filter(r => !annotationKeys.has(`${r.galleryId}-${r.fileId}`))
+    }
+  }
+
   rows.sort((a, b) => new Date(b.latestCreatedAt) - new Date(a.latestCreatedAt))
 
   return rows.slice(0, 500)
