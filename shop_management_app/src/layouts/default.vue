@@ -600,24 +600,26 @@ async function handleLogout() {
       @mouseleave="handleEdgeMouseLeave"
     />
 
-    <!-- Expand Button (follows cursor Y position, flush left edge, only when collapsed) -->
-    <div
-      v-show="collapsed && showTrigger"
-      :style="{ top: mouseY + 'px' }"
-      class="fixed left-0 z-50 transition-opacity duration-150"
-      :class="showTrigger ? 'opacity-100' : 'opacity-0'"
+  <!-- Expand Button (follows cursor Y position, flush left edge, only when collapsed) -->
+  <div
+    v-show="collapsed && showTrigger"
+    :style="{ top: mouseY + 'px' }"
+    class="fixed left-0 z-50 -translate-y-1/2 transition-opacity duration-150"
+    :class="showTrigger ? 'opacity-100' : 'opacity-0'"
+  >
+    <button
+      class="p-1.5 rounded-r-md bg-white dark:bg-gray-800 border border-r-0 border-gray-200 dark:border-gray-700 shadow-lg hover:bg-gray-50 dark:hover:bg-gray-700 transition-colors"
+      @click.stop="toggleSidebar"
+      @mouseenter="handleMouseMove"
+      @mousemove="handleMouseMove"
+      @mouseleave="showTrigger = false"
+      title="Open sidebar"
     >
-      <button
-        class="p-1.5 rounded-r-md bg-white dark:bg-gray-800 border border-r-0 border-gray-200 dark:border-gray-700 shadow-lg hover:bg-gray-50 dark:hover:bg-gray-700 transition-colors"
-        @click.stop="toggleSidebar"
-        @mouseenter="handleMouseMove"
-        @mousemove="handleMouseMove"
-        @mouseleave="showTrigger = false"
-        title="Open sidebar"
-      >
-        <ChevronRight class="w-4 h-4 text-gray-600 dark:text-gray-300" />
-      </button>
-    </div>
+      <ChevronRight class="w-4 h-4 text-gray-600 dark:text-gray-300" />
+    </button>
+  </div>
+
+
 
     <!-- Main Content -->
     <main class="flex-1 overflow-y-auto">
@@ -627,3 +629,4 @@ async function handleLogout() {
      </main>
   </div>
 </template>
+

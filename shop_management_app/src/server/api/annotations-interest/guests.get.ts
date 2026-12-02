@@ -1,9 +1,10 @@
 // Get distinct list of guests who have activity (likes, claims, annotations)
+// Company-scoped: admin/user only, with optional company filtering
 import { db } from '~/lib/db'
 import { sql } from 'drizzle-orm'
 
 export default defineEventHandler(async (event) => {
-  const user = event.context.user
+  const user = event.context.user as { id: number; role: string } | null
   if (!user) {
     throw createError({ statusCode: 401, statusMessage: 'Unauthorized' })
   }

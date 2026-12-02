@@ -3,7 +3,7 @@
 // Tables: bre_likes, bre_claims, bre_annotations, bre_annotation_messages
 
 import { pgTable, serial, varchar, text, integer, boolean, timestamp, bigint } from 'drizzle-orm/pg-core'
-import { userAccounts } from './auth-schema'
+import { userAccounts, companies } from './auth-schema'
 import { galleries } from './gallery-schema'
 import { ocFilecache } from './nextcloud-schema'
 
@@ -47,6 +47,7 @@ export const claims = pgTable('bre_claims', {
 
 // --- Annotations Table ---
 // Top-level annotation threads (one per annotation by a user on an image)
+// Company-scoped: guests only see threads from their assigned companies
 export const annotations = pgTable('bre_annotations', {
   id: serial('id').primaryKey(),
   galleryId: integer('gallery_id')
@@ -58,6 +59,7 @@ export const annotations = pgTable('bre_annotations', {
   userId: integer('user_id')
     .notNull()
     .references(() => userAccounts.id),
+  companyId: integer('company_id').references(() => companies.id, { onDelete: 'set null' }),
   isEdited: boolean('is_edited').notNull().default(false),
   editedAt: timestamp('edited_at'),
   createdAt: timestamp('created_at').notNull().defaultNow(),

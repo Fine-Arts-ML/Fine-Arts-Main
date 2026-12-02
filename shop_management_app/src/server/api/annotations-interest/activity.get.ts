@@ -1,10 +1,11 @@
 // Get unified activity feed — ultra simple
 // Three tiny queries, merge in JavaScript
+// Company-scoped: guests only see their company's activity
 import { db } from '~/lib/db'
 import { sql } from 'drizzle-orm'
 
 export default defineEventHandler(async (event) => {
-  const user = event.context.user
+  const user = event.context.user as { id: number; role: string; allowedGalleryIds?: number[] } | null
   if (!user) throw createError({ statusCode: 401, statusMessage: 'Unauthorized' })
   if (user.role === 'guest') throw createError({ statusCode: 403, statusMessage: 'Guests cannot access' })
 

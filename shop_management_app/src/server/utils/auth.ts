@@ -3,10 +3,9 @@
 // Handles Nextcloud group-based role synchronization
 
 import { verify as argonVerify } from '@node-rs/argon2'
-import { eq, asc } from 'drizzle-orm'
+import { eq, asc, sql, inArray, and, or, isNotNull } from 'drizzle-orm'
 import { getDb } from '~/lib/db'
-import { userAccounts, ocGroupUser, ocGroups, ocAccounts } from '~/lib/auth-schema'
-import { sql } from 'drizzle-orm'
+import { userAccounts, ocGroupUser, ocGroups, ocAccounts, companies, userCompanies } from '~/lib/auth-schema'
 
 /**
  * Verify a password against a Nextcloud Argon2id hash.
@@ -213,4 +212,213 @@ export async function syncNextcloudUsers() {
   }
 
   return results
+}
+
+// ============================================================
+// Company Scoping Utilities (migration 008)
+// ============================================================
+
+/**
+ * Resolve all company IDs for a user.
+ * Admins and regular users bypass company scoping (return null).
+ * Guests return their assigned company IDs.
+ */
+export async function resolveUserCompanies(
+  userId: number,
+  role: string
+): Promise<{ companyIds: number[] | null; role: string }> {
+  // Admins and users bypass company scoping
+  if (role === 'admin' || role === 'user') {
+    return { companyIds: null, role }
+  }
+
+  // For guests, resolve all assigned companies
+  const db = getDb()
+  const userCompanyRows = await db
+    .select({ companyId: userCompanies.companyId })
+    .from(userCompanies)
+    .where(eq(userCompanies.userId, userId))
+
+  const companyIds = userCompanyRows.map(r => r.companyId)
+  return { companyIds, role: 'guest' }
+}
+
+/**
+ * Extract email domain from an email address.
+ * e.g., "user@acme.com" -> "acme.com"
+ */
+export function extractEmailDomain(email: string): string | null {
+  if (!email || !email.includes('@')) return null
+  return email.split('@')[1]?.toLowerCase() || null
+}
+
+/**
+ * Auto-assign a user to a company based on their email domain.
+ * Only runs for guests with no company assignments.
+ * Returns the assigned company ID or null.
+ */
+export async function autoAssignUserToCompanyByEmail(
+  userId: number,
+  role: string,
+  email: string
+): Promise<number | null> {
+  // Only auto-assign guests with no company
+  if (role !== 'guest') return null
+  if (!email) return null
+
+  const domain = extractEmailDomain(email)
+  if (!domain) return null
+
+  const db = getDb()
+
+  // Check if user already has company assignments
+  const existing = await db
+    .select({ count: sql<number>`COUNT(*)` })
+    .from(userCompanies)
+    .where(eq(userCompanies.userId, userId))
+
+  if (existing[0].count > 0) return null
+
+  // Find matching company by domain or email_regex
+  const matchedCompanies = await db
+    .select({ id: companies.id })
+    .from(companies)
+    .where(
+      and(
+        eq(companies.isActive, true),
+        or(
+          eq(companies.domain, domain),
+          and(
+            isNotNull(companies.emailRegex),
+            sql`${companies.emailRegex} ~ ${domain}`
+          )
+        )
+      )
+    )
+    .limit(1)
+
+  if (matchedCompanies.length === 0) return null
+
+  // Assign the user to the matched company (assigned by system/admin=1)
+  const [assignment] = await db
+    .insert(userCompanies)
+    .values({
+      userId,
+      companyId: matchedCompanies[0].id,
+      assignedBy: 1, // system/admin
+      assignedAt: new Date(),
+    })
+    .returning({ companyId: userCompanies.companyId })
+
+  console.log(`[auth] Auto-assigned user ${userId} to company ${assignment.companyId} (domain: ${domain})`)
+  return assignment.companyId
+}
+
+/**
+ * Get all active companies.
+ */
+export async function getAllActiveCompanies() {
+  const db = getDb()
+  return db
+    .select({
+      id: companies.id,
+      name: companies.name,
+      domain: companies.domain,
+      emailRegex: companies.emailRegex,
+      isActive: companies.isActive,
+      createdAt: companies.createdAt,
+    })
+    .from(companies)
+    .where(eq(companies.isActive, true))
+    .orderBy(asc(companies.name))
+}
+
+/**
+ * Get a company by ID.
+ */
+export async function getCompanyById(id: number) {
+  const db = getDb()
+  const result = await db
+    .select()
+    .from(companies)
+    .where(eq(companies.id, id))
+    .limit(1)
+  return result[0] || null
+}
+
+/**
+ * Get all company assignments for a user.
+ */
+export async function getUserCompanyAssignments(userId: number) {
+  const db = getDb()
+  return db
+    .select({
+      userId: userCompanies.userId,
+      companyId: userCompanies.companyId,
+      companyName: companies.name,
+      assignedBy: userCompanies.assignedBy,
+      assignedAt: userCompanies.assignedAt,
+    })
+    .from(userCompanies)
+    .leftJoin(companies, eq(userCompanies.companyId, companies.id))
+    .where(eq(userCompanies.userId, userId))
+    .orderBy(asc(companies.name))
+}
+
+/**
+ * Assign a user to a company (admin action).
+ */
+export async function assignUserToCompany(
+  userId: number,
+  companyId: number,
+  assignedBy: number
+): Promise<boolean> {
+  const db = getDb()
+
+  // Check if already assigned
+  const existing = await db
+    .select({ count: drizzleSql<number>`COUNT(*)` })
+    .from(userCompanies)
+    .where(
+      drizzleSql`${userCompanies.userId} = ${userId} AND ${userCompanies.companyId} = ${companyId}`
+    )
+
+  if (existing[0].count > 0) return false
+
+  await db.insert(userCompanies).values({
+    userId,
+    companyId,
+    assignedBy,
+    assignedAt: new Date(),
+  })
+
+  return true
+}
+
+/**
+ * Remove a user's assignment to a company (admin action).
+ */
+export async function removeUserFromCompany(
+  userId: number,
+  companyId: number
+): Promise<boolean> {
+  const db = getDb()
+  const result = await db
+    .delete(userCompanies)
+    .where(
+      drizzleSql`${userCompanies.userId} = ${userId} AND ${userCompanies.companyId} = ${companyId}`
+    )
+  return result.rowsAffected > 0
+}
+
+/**
+ * Get member count for a company.
+ */
+export async function getCompanyMemberCount(companyId: number): Promise<number> {
+  const db = getDb()
+  const result = await db
+    .select({ count: drizzleSql<number>`COUNT(*)` })
+    .from(userCompanies)
+    .where(eq(userCompanies.companyId, companyId))
+  return parseInt(result[0]?.count || '0', 10)
 }

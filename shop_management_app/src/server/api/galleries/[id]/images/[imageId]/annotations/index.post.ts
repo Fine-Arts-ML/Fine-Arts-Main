@@ -1,12 +1,13 @@
 // Create new annotation thread on a gallery image
+// Company-scoped: automatically assigns company_id from requesting user
 import { db } from '~/lib/db'
 import { annotations, annotationMessages } from '~/lib/annotations-schema'
-import { userAccounts } from '~/lib/auth-schema'
+import { userAccounts, userCompanies } from '~/lib/auth-schema'
 import { eq, and } from 'drizzle-orm'
 
 export default defineEventHandler(async (event) => {
   try {
-    const user = event.context.user
+    const user = event.context.user as { id: number; role: string; allowedGalleryIds?: number[] }
     if (!user) {
       throw createError({ statusCode: 401, statusMessage: 'Unauthorized' })
     }
@@ -33,13 +34,33 @@ export default defineEventHandler(async (event) => {
       throw createError({ statusCode: 403, statusMessage: 'You do not have access to this gallery' })
     }
 
-    // Create annotation thread
+    // Resolve company_id for the annotation
+    let companyId: number | null = null
+    if (user.role === 'guest') {
+      // Get guest's assigned company IDs
+      const companyRows = await db
+        .select({ companyId: userCompanies.companyId })
+        .from(userCompanies)
+        .where(eq(userCompanies.userId, user.id))
+
+      if (companyRows.length === 0) {
+        throw createError({ statusCode: 403, statusMessage: 'No company assigned. Contact administrator.' })
+      }
+
+      // Use the guest's first assigned company
+      companyId = companyRows[0].companyId
+    }
+    // Admins/users: companyId stays null (global/public thread)
+
+    // Create annotation thread with company_id
+    // fileId needs to be number for Drizzle (bigint mode handles conversion)
     const newAnnotation = await db
       .insert(annotations)
       .values({
         galleryId,
-        fileId: targetFileId,
+        fileId: Number(targetFileId),
         userId: user.id,
+        companyId,
       })
       .returning({
         id: annotations.id,

@@ -4,7 +4,7 @@
 
 import { eq, ilike, or, asc } from 'drizzle-orm'
 import { getDb } from '~/lib/db'
-import { userAccounts, ocAccounts, ocGroupUser } from '~/lib/auth-schema'
+import { userAccounts, ocAccounts, ocGroupUser, userCompanies, companies } from '~/lib/auth-schema'
 import { getDisplayNameFromData, getEmailFromData } from '~/server/utils/auth'
 
 export default defineEventHandler(async (event) => {
@@ -68,13 +68,23 @@ export default defineEventHandler(async (event) => {
     // Apply search filter (client-side filtering for display name and username)
     if (searchQuery) {
       const searchLower = searchQuery.toLowerCase()
-      const matchesSearch = 
+      const matchesSearch =
         user.nextcloudUid.toLowerCase().includes(searchLower) ||
         displayName.toLowerCase().includes(searchLower) ||
         email.toLowerCase().includes(searchLower)
       
       if (!matchesSearch) continue
     }
+
+    // Get company assignments for this user
+    const userCompanyRows = await db
+      .select({
+        companyId: userCompanies.companyId,
+        companyName: companies.name,
+      })
+      .from(userCompanies)
+      .innerJoin(companies, eq(userCompanies.companyId, companies.id))
+      .where(eq(userCompanies.userId, user.id))
 
     enrichedUsers.push({
       id: user.id,
@@ -87,6 +97,10 @@ export default defineEventHandler(async (event) => {
       nextcloudGroups: groupNames,
       createdAt: user.createdAt?.toISOString() || new Date().toISOString(),
       updatedAt: user.updatedAt?.toISOString() || new Date().toISOString(),
+      companies: userCompanyRows.map(uc => ({
+        companyId: uc.companyId,
+        companyName: uc.companyName,
+      })),
     })
   }
 

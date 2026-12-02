@@ -1,8 +1,9 @@
 // Get list of guests with access to a gallery
 import { db } from '~/lib/db'
-import { galleryAccess, galleryImages, galleries } from '~/lib/gallery-schema'
-import { userAccounts } from '~/lib/auth-schema'
-import { eq } from 'drizzle-orm'
+import { galleryAccess, galleries } from '~/lib/gallery-schema'
+import { userAccounts, ocAccounts } from '~/lib/auth-schema'
+import { eq, sql } from 'drizzle-orm'
+import { getDisplayNameFromData } from '~/server/utils/auth'
 
 export default defineEventHandler(async (event) => {
   try {
@@ -34,16 +35,17 @@ export default defineEventHandler(async (event) => {
       throw createError({ statusCode: 403, statusMessage: 'You do not have permission to manage this gallery' })
     }
 
-    // Get access list with guest info
+    // Get access list with guest info (including display name from ocAccounts)
     const accessList = await db.select({
       galleryId: galleryAccess.galleryId,
       guestUserId: galleryAccess.guestUserId,
       grantedById: galleryAccess.grantedById,
       grantedAt: galleryAccess.grantedAt,
       guestName: userAccounts.nextcloudUid,
-      guestDisplayname: userAccounts.role,
+      guestAccountData: ocAccounts.data,
     }).from(galleryAccess)
       .leftJoin(userAccounts, eq(galleryAccess.guestUserId, userAccounts.id))
+      .leftJoin(ocAccounts, eq(userAccounts.nextcloudUid, ocAccounts.uid))
       .where(eq(galleryAccess.galleryId, galleryId))
 
     return accessList.map(a => ({
@@ -52,7 +54,7 @@ export default defineEventHandler(async (event) => {
       grantedById: a.grantedById,
       grantedAt: a.grantedAt.toISOString(),
       guestName: a.guestName,
-      guestDisplayname: a.guestDisplayname,
+      guestDisplayname: a.guestAccountData ? getDisplayNameFromData(a.guestAccountData) : undefined,
     }))
   } catch (error: any) {
     if (error.statusCode) throw error

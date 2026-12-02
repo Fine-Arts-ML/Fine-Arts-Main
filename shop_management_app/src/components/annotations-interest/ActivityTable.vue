@@ -21,6 +21,7 @@
             <th class="px-4 py-3 text-left">Gallery</th>
             <th class="px-4 py-3 text-left">Image</th>
             <th class="px-4 py-3 text-left">Guest</th>
+            <th class="px-4 py-3 text-left">Company</th>
             <th class="px-4 py-3 text-left">Type</th>
             <th class="px-4 py-3 text-left">Status</th>
             <th class="px-4 py-3 text-center">Annotations</th>
@@ -68,6 +69,15 @@
                 </div>
                 <span class="text-sm text-foreground">{{ item.displayName }}</span>
               </div>
+            </td>
+
+            <!-- Company -->
+            <td class="px-4 py-3">
+              <div v-if="item.companyName" class="flex items-center gap-1">
+                <Building2 class="w-3 h-3 text-muted-foreground" />
+                <span class="text-xs text-foreground">{{ item.companyName }}</span>
+              </div>
+              <span v-else class="text-xs text-muted-foreground italic">Unclassified</span>
             </td>
 
             <!-- Type badges — aggregated -->
@@ -182,7 +192,7 @@
 
 <script setup lang="ts">
 import {
-  Heart, Clock, Check, X, MessageSquare, ImageIcon, Loader2,
+  Heart, Clock, Check, X, MessageSquare, ImageIcon, Loader2, Building2,
 } from 'lucide-vue-next'
 import type { ActivityItem } from '@/lib/annotations-schema'
 

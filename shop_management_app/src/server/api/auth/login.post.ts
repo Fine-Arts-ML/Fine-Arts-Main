@@ -2,11 +2,12 @@
 // Authenticates users against Nextcloud database and creates a session
 // Enforces admin-provisioned access: only pre-synced users can log in
 // Syncs role from Nextcloud groups on every login
+// Auto-assigns guests to companies based on email domain on login
 
 import { eq } from 'drizzle-orm'
 import { getDb } from '~/lib/db'
-import { verifyNextcloudPassword, getUserNextcloudGroups, getRoleFromGroups } from '~/server/utils/auth'
-import { ocUsers, userAccounts } from '~/lib/auth-schema'
+import { verifyNextcloudPassword, getUserNextcloudGroups, getRoleFromGroups, getEmailFromData, autoAssignUserToCompanyByEmail } from '~/server/utils/auth'
+import { ocUsers, userAccounts, ocAccounts } from '~/lib/auth-schema'
 
 export default defineEventHandler(async (event) => {
   const body = await readBody(event)
@@ -73,12 +74,45 @@ export default defineEventHandler(async (event) => {
       .where(eq(userAccounts.id, appUser.id))
   }
 
+  // 4.5. Sync email from Nextcloud oc_accounts if not already set
+  if (!appUser.email) {
+    try {
+      const ocAccountsResult = await db
+        .select({ data: ocAccounts.data })
+        .from(ocAccounts)
+        .where(eq(ocAccounts.uid, username))
+        .limit(1)
+
+      if (ocAccountsResult.length > 0) {
+        const email = getEmailFromData(ocAccountsResult[0].data)
+        if (email) {
+          await db
+            .update(userAccounts)
+            .set({ email, updatedAt: new Date() })
+            .where(eq(userAccounts.id, appUser.id))
+          currentRole = calculatedRole // Use the updated user data
+        }
+      }
+    } catch (e) {
+      console.warn(`[login] Failed to sync email for user ${username}:`, e)
+    }
+  }
+
+  // 4.6. Auto-assign guest to company via email domain (admin-driven, not self-assign)
+  // Only runs for guests with no company assignments
+  let assignedCompanyId: number | null = null
+  if (currentRole === 'guest') {
+    const email = appUser.email || ''
+    assignedCompanyId = await autoAssignUserToCompanyByEmail(appUser.id, currentRole, email)
+  }
+
   // 5. Create session (auto-imported by nuxt-auth-utils)
   await setUserSession(event, {
     user: {
       id: appUser.id,
       nextcloudUid: appUser.nextcloudUid,
       role: currentRole,
+      companyIds: assignedCompanyId ? [assignedCompanyId] : undefined,
     },
   })
 
@@ -88,6 +122,7 @@ export default defineEventHandler(async (event) => {
       id: appUser.id,
       username: appUser.nextcloudUid,
       role: currentRole,
+      hasCompany: assignedCompanyId !== null,
     }
   }
 })

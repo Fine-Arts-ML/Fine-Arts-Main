@@ -100,15 +100,21 @@ watch(
   { deep: true }
 )
 
-// Fetch user's galleries
+// Fetch user's galleries and companies
 const galleries = ref<Array<{ id: number; name: string }>>([])
+const companies = ref<Array<{ id: number; name: string }>>([])
 
 // Load data function
 async function loadData() {
   try {
-    galleries.value = await $fetch('/api/galleries')
+    const [galleriesResult, companiesResult] = await Promise.all([
+      $fetch('/api/galleries'),
+      $fetch('/api/companies'),
+    ])
+    galleries.value = galleriesResult || []
+    companies.value = (companiesResult as any).companies || []
   } catch (e) {
-    console.error('Failed to fetch galleries:', e)
+    console.error('Failed to fetch galleries/companies:', e)
   }
   await Promise.all([
     interest.fetchActivity(),

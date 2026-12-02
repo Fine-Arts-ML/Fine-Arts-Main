@@ -1,7 +1,10 @@
 <script setup lang="ts">
 import { ref, computed, onMounted, watch } from 'vue'
 import { useAuth } from '~/composables/useAuth'
-import { Users, RefreshCw, Search, UserCheck, UserX, Shield, User, EyeOff, AlertCircle } from 'lucide-vue-next'
+import { Users, RefreshCw, Search, UserCheck, UserX, Shield, User, EyeOff, AlertCircle, Building2, X, Pencil } from 'lucide-vue-next'
+import CompanyBadge from '~/components/gallery/CompanyBadge.vue'
+import Button from '~/components/ui/Button.vue'
+import CompanyAssignmentPanel from '~/components/settings/CompanyAssignmentPanel.vue'
 
 const { isAdmin, isAuthenticated } = useAuth()
 
@@ -26,9 +29,18 @@ interface User {
   nextcloudGroups: string[]
   createdAt: string
   updatedAt: string
+  companies?: Array<{ companyId: number; companyName: string }>
+}
+
+interface Company {
+  id: number
+  name: string
+  domain: string | null
+  isActive: boolean
 }
 
 const users = ref<User[]>([])
+const companies = ref<Company[]>([])
 const loading = ref(false)
 const syncing = ref(false)
 const searchQuery = ref('')
@@ -36,6 +48,15 @@ const roleFilter = ref('all')
 const activeFilter = ref('all')
 const error = ref<string | null>(null)
 const successMessage = ref<string | null>(null)
+
+// Company assignment panel state
+const showCompanyPanel = ref(false)
+const selectedUserForCompany = ref<User | null>(null)
+
+function openCompanyPanel(user: User) {
+  selectedUserForCompany.value = user
+  showCompanyPanel.value = true
+}
 
 // Sync stats
 const syncStats = ref({
@@ -159,8 +180,73 @@ function getRoleIcon(role: string) {
   return User
 }
 
+// Company functions
+async function loadCompanies() {
+  try {
+    const result = await $fetch('/api/companies')
+    companies.value = result.companies || []
+  } catch (e: any) {
+    console.error('[user-management] Load companies error:', e)
+  }
+}
+
+async function loadUserCompanies(userId: number) {
+  if (selectedCompanyAssignments.value[userId]) return // Already loaded
+  try {
+    const result = await $fetch(`/api/users/${userId}/company`)
+    selectedCompanyAssignments.value[userId] = result.companies?.map((c: any) => c.companyId) || []
+  } catch (e: any) {
+    console.error(`[user-management] Load user companies error for ${userId}:`, e)
+    selectedCompanyAssignments.value[userId] = []
+  }
+}
+
+async function assignUserToCompany(user: User, companyId: number) {
+  try {
+    await $fetch(`/api/users/${user.id}/company`, {
+      method: 'POST',
+      body: { companyId },
+    })
+    showSuccess(`${user.displayName} assigned to company`)
+    // Refresh user's company list
+    await loadUserCompanies(user.id)
+    // Reload users to show updated companies
+    await loadUsers()
+  } catch (e: any) {
+    error.value = e?.statusMessage || 'Failed to assign user to company'
+    console.error('[user-management] Assign user to company error:', e)
+  }
+}
+
+async function removeUserFromCompany(user: User, companyId: number) {
+  try {
+    await $fetch(`/api/users/${user.id}/company`, {
+      method: 'DELETE',
+      query: { companyId: String(companyId) },
+    })
+    showSuccess(`${user.displayName} removed from company`)
+    // Refresh user's company list
+    await loadUserCompanies(user.id)
+    // Reload users to show updated companies
+    await loadUsers()
+  } catch (e: any) {
+    error.value = e?.statusMessage || 'Failed to remove user from company'
+    console.error('[user-management] Remove user from company error:', e)
+  }
+}
+
+function getCompanyName(companyId: number): string | null {
+  const company = companies.value.find(c => c.id === companyId)
+  return company?.name || null
+}
+
+function hasCompany(user: User): boolean {
+  return user.companies != null && user.companies.length > 0
+}
+
 onMounted(() => {
   loadUsers()
+  loadCompanies()
 })
 </script>
 
@@ -273,6 +359,7 @@ onMounted(() => {
               <th class="px-6 py-3 text-left text-xs font-medium text-gray-500 dark:text-gray-400 uppercase tracking-wider">User</th>
               <th class="px-6 py-3 text-left text-xs font-medium text-gray-500 dark:text-gray-400 uppercase tracking-wider">Email</th>
               <th class="px-6 py-3 text-left text-xs font-medium text-gray-500 dark:text-gray-400 uppercase tracking-wider">Role</th>
+              <th class="px-6 py-3 text-left text-xs font-medium text-gray-500 dark:text-gray-400 uppercase tracking-wider">Company</th>
               <th class="px-6 py-3 text-left text-xs font-medium text-gray-500 dark:text-gray-400 uppercase tracking-wider">Nextcloud Groups</th>
               <th class="px-6 py-3 text-left text-xs font-medium text-gray-500 dark:text-gray-400 uppercase tracking-wider">Status</th>
               <th class="px-6 py-3 text-right text-xs font-medium text-gray-500 dark:text-gray-400 uppercase tracking-wider">Actions</th>
@@ -280,14 +367,14 @@ onMounted(() => {
           </thead>
           <tbody class="divide-y divide-gray-200 dark:divide-gray-700">
             <tr v-if="loading">
-              <td colspan="6" class="px-6 py-12 text-center text-gray-500 dark:text-gray-400">
+              <td colspan="7" class="px-6 py-12 text-center text-gray-500 dark:text-gray-400">
                 <RefreshCw class="w-6 h-6 inline mr-2 animate-spin" />
                 Loading users...
               </td>
             </tr>
             
             <tr v-else-if="filteredUsers.length === 0">
-              <td colspan="6" class="px-6 py-12 text-center text-gray-500 dark:text-gray-400">
+              <td colspan="7" class="px-6 py-12 text-center text-gray-500 dark:text-gray-400">
                 <Users class="w-12 h-12 mx-auto mb-3 opacity-50" />
                 No users found
               </td>
@@ -333,6 +420,34 @@ onMounted(() => {
                   <option value="user">User</option>
                   <option value="admin">Admin</option>
                 </select>
+              </td>
+              
+              <!-- Company -->
+              <td class="px-6 py-4">
+                <div class="flex items-center gap-2">
+                  <div class="flex flex-wrap gap-1">
+                    <!-- Existing company badges -->
+                    <template v-if="hasCompany(user)">
+                      <CompanyBadge
+                        v-for="comp in user.companies"
+                        :key="comp.companyId"
+                        :companyName="comp.companyName"
+                        :isActive="true"
+                      />
+                    </template>
+                    <span v-else class="text-sm text-amber-600 dark:text-amber-400 italic">
+                      Not assigned
+                    </span>
+                  </div>
+                  <!-- Edit button -->
+                  <button
+                    @click="openCompanyPanel(user)"
+                    class="p-1 rounded hover:bg-gray-100 dark:hover:bg-gray-700 transition-colors"
+                    :title="'Manage company assignment'"
+                  >
+                    <Pencil class="w-3.5 h-3.5 text-gray-500 dark:text-gray-400" />
+                  </button>
+                </div>
               </td>
               
               <!-- Nextcloud Groups -->
@@ -390,14 +505,27 @@ onMounted(() => {
 
     <!-- Info Card -->
     <div class="bg-blue-50 dark:bg-blue-900/20 border border-blue-200 dark:border-blue-800 rounded-lg p-4">
-      <h3 class="text-sm font-medium text-blue-800 dark:text-blue-300 mb-2">How role assignment works</h3>
+      <h3 class="text-sm font-medium text-blue-800 dark:text-blue-300 mb-2">How role and company assignment works</h3>
       <ul class="text-sm text-blue-700 dark:text-blue-400 space-y-1">
         <li>• Users in Nextcloud <strong>Guest</strong> group → assigned <strong>Guest</strong> role</li>
         <li>• Users in Nextcloud <strong>admin</strong> group → assigned <strong>Admin</strong> role</li>
         <li>• Users not in any group → assigned <strong>User</strong> role (default)</li>
         <li>• Roles sync automatically on login from Nextcloud groups</li>
         <li>• Admins can manually override roles in this interface</li>
+        <li class="mt-2 pt-2 border-t border-blue-200 dark:border-blue-700"><strong>Company assignment:</strong> Click the edit icon in the Company column to assign/remove companies</li>
+        <li>• Guests can only see annotations from their assigned company(s)</li>
+        <li>• Admins and Users can see all company threads</li>
+        <li>• Multiple companies can be assigned to a guest (e.g., for subsidiary companies)</li>
       </ul>
     </div>
   </div>
+
+  <!-- Company Assignment Right Panel -->
+  <CompanyAssignmentPanel
+    v-show="showCompanyPanel"
+    :is-open="showCompanyPanel"
+    :user="selectedUserForCompany"
+    @close="showCompanyPanel = false"
+    @update="loadUsers"
+  />
 </template>

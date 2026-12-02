@@ -2,7 +2,7 @@
 import { computed, onMounted } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useAuth } from '~/composables/useAuth'
-import { Lock, Settings2, Brain, FolderOpen, Users } from 'lucide-vue-next'
+import { Lock, Settings2, Brain, FolderOpen, Users, Building2 } from 'lucide-vue-next'
 
 const route = useRoute()
 const router = useRouter()
@@ -33,6 +33,11 @@ const subMenus = [
     label: 'User Management',
     to: '/settings/app/user-management',
     icon: Users,
+  },
+  {
+    label: 'Company Management',
+    to: '/settings/app/companies',
+    icon: Building2,
   },
 ]
 

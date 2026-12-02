@@ -37,6 +37,23 @@
         </select>
       </div>
 
+      <!-- Company Filter -->
+      <div>
+        <label class="block text-xs font-medium text-muted-foreground mb-1">Company</label>
+        <select
+          :value="filters.companyId ?? ''"
+          @change="$emit('update:filters', { ...filters, companyId: $event.target.value ? parseInt($event.target.value, 10) : null })"
+          class="w-full h-10 px-3 bg-background border border-input rounded-md text-sm focus-visible:ring-2 focus-visible:ring-ring"
+        >
+          <option value="">All Companies</option>
+          <option
+            v-for="company in companies"
+            :key="company.id"
+            :value="company.id"
+          >{{ company.name }}</option>
+        </select>
+      </div>
+
       <!-- Type Filter -->
       <div>
         <label class="block text-xs font-medium text-muted-foreground mb-1">Type</label>
@@ -116,6 +133,7 @@ import type { GuestInfo } from '@/lib/annotations-schema'
 interface Filters {
   galleryId: number | null
   guestId: number | null
+  companyId: number | null
   status: ClaimStatus | 'all'
   type: 'all' | 'like' | 'claim' | 'annotation'
   hasAnnotations: boolean | null
@@ -126,12 +144,14 @@ interface Props {
   filters: Filters
   galleries?: Array<{ id: number; name: string }>
   guests?: GuestInfo[]
+  companies?: Array<{ id: number; name: string }>
   loading?: boolean
 }
 
 const props = withDefaults(defineProps<Props>(), {
   galleries: () => [],
   guests: () => [],
+  companies: () => [],
   loading: false,
 })
 

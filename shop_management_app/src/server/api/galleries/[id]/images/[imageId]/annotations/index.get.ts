@@ -1,12 +1,13 @@
 // Get annotation threads for a gallery image
+// Company-scoped: guests only see threads from their assigned companies
 import { db } from '~/lib/db'
 import { annotations, annotationMessages } from '~/lib/annotations-schema'
 import { userAccounts } from '~/lib/auth-schema'
-import { eq, and, asc } from 'drizzle-orm'
+import { eq, and, asc, or, isNull, inArray } from 'drizzle-orm'
 
 export default defineEventHandler(async (event) => {
   try {
-    const user = event.context.user
+    const user = event.context.user as { id: number; role: string; allowedGalleryIds?: number[] }
     if (!user) {
       throw createError({ statusCode: 401, statusMessage: 'Unauthorized' })
     }
@@ -24,6 +25,38 @@ export default defineEventHandler(async (event) => {
       throw createError({ statusCode: 403, statusMessage: 'You do not have access to this gallery' })
     }
 
+    // Build WHERE conditions for threads
+    // Admins/users see all threads (including global ones with company_id=NULL)
+    // Guests only see their company's threads
+    let threadWhereConditions: any[] = [
+      eq(annotations.galleryId, galleryId),
+      eq(annotations.fileId, BigInt(imageId)),
+    ]
+
+    if (user.role === 'guest') {
+      // For guests, fetch their company IDs and filter
+      const { userCompanies } = await import('~/lib/auth-schema')
+      const companyRows = await db
+        .select({ companyId: userCompanies.companyId })
+        .from(userCompanies)
+        .where(eq(userCompanies.userId, user.id))
+
+      if (companyRows.length === 0) {
+        // No company assigned — return empty (no annotations visible)
+        return []
+      }
+
+      const companyIds = companyRows.map(r => r.companyId)
+      // Guests see their company's threads AND global threads (company_id=NULL)
+      threadWhereConditions.push(
+        or(
+          inArray(annotations.companyId, companyIds),
+          isNull(annotations.companyId)
+        )
+      )
+    }
+    // Admins/users: no additional company filter (they see everything)
+
     // Get all annotation threads for this image
     const threadResults = await db
       .select({
@@ -39,10 +72,7 @@ export default defineEventHandler(async (event) => {
       })
       .from(annotations)
       .leftJoin(userAccounts, eq(userAccounts.id, annotations.userId))
-      .where(and(
-        eq(annotations.galleryId, galleryId),
-        eq(annotations.fileId, BigInt(imageId))
-      ))
+      .where(and(...threadWhereConditions))
       .orderBy(asc(annotations.createdAt))
 
     // Build thread objects with messages
