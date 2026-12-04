@@ -33,15 +33,15 @@
           <!-- Guest message (initial annotation) -->
           <div v-if="annotation" class="flex items-start gap-3">
             <div class="w-8 h-8 rounded-full bg-primary/10 flex items-center justify-center flex-shrink-0">
-              <span class="text-xs font-medium text-primary">{{ getInitial(annotation.displayName) }}</span>
+              <span class="text-xs font-medium text-primary">{{ getInitial(threadData?.initialDisplayName || annotation.displayName) }}</span>
             </div>
             <div class="max-w-[80%]">
               <div class="flex items-center gap-2 mb-1">
-                <span class="text-sm font-medium text-foreground">{{ annotation.displayName }}</span>
-                <span class="text-xs text-muted-foreground">{{ formatDate(annotation.createdAt) }}</span>
+                <span class="text-sm font-medium text-foreground">{{ threadData?.initialDisplayName || annotation.displayName }}</span>
+                <span class="text-xs text-muted-foreground">{{ formatDate(threadData?.createdAt || annotation.createdAt) }}</span>
               </div>
               <div class="bg-muted rounded-lg px-4 py-3 text-sm text-foreground">
-                View annotation thread for full message...
+                {{ threadData?.initialMessage || annotation.userName || 'No message content available' }}
               </div>
             </div>
           </div>
@@ -77,7 +77,7 @@
             </div>
           </div>
 
-          <!-- Loading more messages -->
+          <!-- Loading thread messages -->
           <div v-if="threadLoading" class="flex justify-center py-4">
             <Loader2 class="w-5 h-5 animate-spin text-muted-foreground" />
           </div>
@@ -110,21 +110,18 @@
 </template>
 
 <script setup lang="ts">
-import { ref, nextTick, watch } from 'vue'
+import { ref, nextTick, watch, computed } from 'vue'
 import { X, Send, Loader2 } from 'lucide-vue-next'
-import type { ActivityItem } from '@/lib/annotations-schema'
-import type { AnnotationMessageWithUser } from '@/lib/annotations-schema'
+import type { ActivityItem, AnnotationThread } from '@/lib/annotations-schema'
 
 interface Props {
   open: boolean
   annotation: ActivityItem | null
-  thread?: AnnotationMessageWithUser[]
 }
 
 const props = withDefaults(defineProps<Props>(), {
   open: false,
   annotation: null,
-  thread: () => [],
 })
 
 const emit = defineEmits<{
@@ -137,13 +134,34 @@ const sending = ref(false)
 const threadLoading = ref(false)
 const threadRef = ref<HTMLElement | null>(null)
 const inputRef = ref<HTMLElement | null>(null)
+const threadData = ref<AnnotationThread | null>(null)
 
+// Get thread messages from the fetched thread data
+// Exclude the first message (initial annotation) since it's already shown in the guest bubble above
+// Messages from initialUserId are guest messages; all others are admin/user replies
 const threadMessages = computed(() => {
-  return (props.thread || []).map(msg => ({
+  if (!threadData.value || threadData.value.messages.length === 0) return []
+  const guestUserId = threadData.value.initialUserId
+  // Skip the first message (initial annotation) - it's displayed in the guest bubble above
+  return threadData.value.messages.slice(1).map(msg => ({
     ...msg,
-    isAdmin: false, // Will be determined by userId comparison
+    isAdmin: msg.userId !== guestUserId,
   }))
 })
+
+// Fetch thread data when modal opens
+async function fetchThreadData(annotationId: number): Promise<void> {
+  threadLoading.value = true
+  threadData.value = null
+  try {
+    threadData.value = await $fetch(`/api/annotations/${annotationId}`)
+  } catch (e: any) {
+    console.error('[AnnotationReplyModal] Failed to fetch thread:', e)
+    threadData.value = null
+  } finally {
+    threadLoading.value = false
+  }
+}
 
 function closeModal() {
   emit('close')
@@ -179,9 +197,18 @@ function scrollToBottom() {
   }
 }
 
-// Auto-focus input when modal opens
+// Auto-fetch thread data and focus input when modal opens
 watch(() => props.open, async (isOpen) => {
-  if (isOpen) {
+  if (isOpen && props.annotation) {
+    threadLoading.value = true
+    try {
+      threadData.value = await $fetch(`/api/annotations/${props.annotation.id}`)
+    } catch (e: any) {
+      console.error('[AnnotationReplyModal] Failed to fetch thread:', e)
+      threadData.value = null
+    } finally {
+      threadLoading.value = false
+    }
     await nextTick()
     inputRef.value?.focus()
     scrollToBottom()
