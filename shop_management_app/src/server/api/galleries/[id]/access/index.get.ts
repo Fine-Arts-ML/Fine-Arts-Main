@@ -48,14 +48,20 @@ export default defineEventHandler(async (event) => {
       .leftJoin(ocAccounts, eq(userAccounts.nextcloudUid, ocAccounts.uid))
       .where(eq(galleryAccess.galleryId, galleryId))
 
-    return accessList.map(a => ({
-      galleryId: a.galleryId,
-      guestUserId: a.guestUserId,
-      grantedById: a.grantedById,
-      grantedAt: a.grantedAt.toISOString(),
-      guestName: a.guestName,
-      guestDisplayname: a.guestAccountData ? getDisplayNameFromData(a.guestAccountData) : undefined,
-    }))
+    const result = accessList.map(a => {
+      const displayName = a.guestAccountData ? getDisplayNameFromData(a.guestAccountData) : undefined
+      console.log('[gallery-access] guestUserId:', a.guestUserId, 'nextcloudUid:', a.guestName, 'accountData:', a.guestAccountData?.substring(0, 100), 'displayName:', displayName)
+      return {
+        galleryId: a.galleryId,
+        guestUserId: a.guestUserId,
+        grantedById: a.grantedById,
+        grantedAt: a.grantedAt.toISOString(),
+        guestName: a.guestName,
+        guestDisplayname: displayName,
+      }
+    })
+    console.log('[gallery-access] Final result:', JSON.stringify(result))
+    return result
   } catch (error: any) {
     if (error.statusCode) throw error
     console.error('[get-gallery-access] Error:', error)

@@ -2,8 +2,10 @@
 import { db } from '~/lib/db'
 import { galleries, galleryImages, galleryAccess, galleryImageCaptions, captions } from '~/lib/gallery-schema'
 import { ocFilecache } from '~/lib/nextcloud-schema'
+import { ocAccounts } from '~/lib/auth-schema'
 import { eq, and, asc } from 'drizzle-orm'
 import { Pool } from 'pg'
+import { getDisplayNameFromData } from '~/server/utils/auth'
 
 export default defineEventHandler(async (event) => {
   try {
@@ -169,10 +171,23 @@ export default defineEventHandler(async (event) => {
       grantedById: galleryAccess.grantedById,
       grantedAt: galleryAccess.grantedAt,
       guestName: userAccounts.nextcloudUid,
-      guestDisplayname: userAccounts.role,
+      guestAccountData: ocAccounts.data,
     }).from(galleryAccess)
       .leftJoin(userAccounts, eq(galleryAccess.guestUserId, userAccounts.id))
+      .leftJoin(ocAccounts, eq(userAccounts.nextcloudUid, ocAccounts.uid))
       .where(eq(galleryAccess.galleryId, galleryId))
+
+    const access = accessList.map(a => {
+      const displayName = a.guestAccountData ? getDisplayNameFromData(a.guestAccountData) : undefined
+      return {
+        galleryId: a.galleryId,
+        guestUserId: a.guestUserId,
+        grantedById: a.grantedById,
+        grantedAt: a.grantedAt.toISOString(),
+        guestName: a.guestName,
+        guestDisplayname: displayName,
+      }
+    })
 
     return {
       id: gallery.id,
@@ -184,14 +199,7 @@ export default defineEventHandler(async (event) => {
       createdAt: gallery.createdAt.toISOString(),
       updatedAt: gallery.updatedAt.toISOString(),
       images: imagesResult,
-      access: accessList.map(a => ({
-        galleryId: a.galleryId,
-        guestUserId: a.guestUserId,
-        grantedById: a.grantedById,
-        grantedAt: a.grantedAt.toISOString(),
-        guestName: a.guestName,
-        guestDisplayname: a.guestDisplayname,
-      })),
+      access,
     }
   } catch (error: any) {
     if (error.statusCode) throw error

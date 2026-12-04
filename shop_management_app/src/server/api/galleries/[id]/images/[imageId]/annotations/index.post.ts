@@ -2,8 +2,9 @@
 // Company-scoped: automatically assigns company_id from requesting user
 import { db } from '~/lib/db'
 import { annotations, annotationMessages } from '~/lib/annotations-schema'
+import { galleryAccess } from '~/lib/gallery-schema'
 import { userAccounts, userCompanies } from '~/lib/auth-schema'
-import { eq, and } from 'drizzle-orm'
+import { eq, and, or, isNotNull } from 'drizzle-orm'
 
 export default defineEventHandler(async (event) => {
   try {
@@ -147,6 +148,21 @@ async function checkGalleryAccess(event: any, galleryId: number, user: any): Pro
   if (user.role === 'admin' || user.role === 'user') {
     return true
   }
+  // For guests, check both allowedGalleryIds AND bre_gallery_access table
   const allowedIds = user.allowedGalleryIds || []
-  return allowedIds.includes(galleryId)
+  if (allowedIds.includes(galleryId)) {
+    return true
+  }
+  // Check gallery access table for guest user
+  const accessRows = await db
+    .select()
+    .from(galleryAccess)
+    .where(
+      and(
+        eq(galleryAccess.galleryId, galleryId),
+        eq(galleryAccess.guestUserId, user.id)
+      )
+    )
+    .limit(1)
+  return accessRows.length > 0
 }
