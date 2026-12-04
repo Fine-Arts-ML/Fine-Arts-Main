@@ -36,11 +36,16 @@ export default defineEventHandler(async (event) => {
     }
 
     const annotation = annotationResult[0]
-
+    
+    // DIAGNOSTIC LOG: Log user and annotation context for debugging
+    console.log('[add-message] DIAGNOSTIC user:', { id: user.id, role: user.role, allowedGalleryIds: user.allowedGalleryIds })
+    console.log('[add-message] DIAGNOSTIC annotation:', { id: annotation.id, galleryId: annotation.galleryId, companyId: annotation.companyId, userId: annotation.userId })
+    
     // Check user has access to this gallery
     const hasAccess = await checkGalleryAccess(event, annotation.galleryId, user)
+    console.log('[add-message] DIAGNOSTIC hasAccess:', hasAccess)
     if (!hasAccess) {
-      throw createError({ statusCode: 403, statusMessage: 'You do not have access to this annotation' })
+    throw createError({ statusCode: 403, statusMessage: 'You do not have access to this annotation' })
     }
 
     // Insert new message
@@ -84,9 +89,13 @@ export default defineEventHandler(async (event) => {
 
 // Helper to check gallery access
 async function checkGalleryAccess(event: any, galleryId: number, user: any): Promise<boolean> {
-  if (user.role === 'admin' || user.role === 'user') {
-    return true
-  }
-  const allowedIds = user.allowedGalleryIds || []
-  return allowedIds.includes(galleryId)
+	if (user.role === 'admin' || user.role === 'user') {
+		return true
+	}
+	// DIAGNOSTIC: Log the gallery access check for guests
+	console.log('[checkGalleryAccess] guest user:', { userId: user.id, galleryId, allowedGalleryIds: user.allowedGalleryIds })
+	const allowedIds = user.allowedGalleryIds || []
+	const result = allowedIds.includes(galleryId)
+	console.log('[checkGalleryAccess] result via allowedGalleryIds:', result)
+	return result
 }

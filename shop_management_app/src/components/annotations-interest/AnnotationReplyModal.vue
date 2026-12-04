@@ -126,7 +126,7 @@ const props = withDefaults(defineProps<Props>(), {
 
 const emit = defineEmits<{
   close: []
-  send: [message: string, annotationId: number]
+  send: [message: string, annotationId: number, onDone: () => void]
 }>()
 
 const messageText = ref('')
@@ -169,14 +169,27 @@ function closeModal() {
 }
 
 async function sendMessage() {
-  if (!messageText.trim() || !props.annotation || sending.value) return
+  if (!messageText.value?.trim() || !props.annotation || sending.value) return
 
   sending.value = true
+  const message = messageText.value.trim()
+  const annotationId = props.annotation.id
+
   try {
-    emit('send', messageText.value.trim(), props.annotation.id)
-    messageText.value = ''
-    await nextTick()
-    scrollToBottom()
+    emit('send', message, annotationId, async () => {
+      // After parent completes the reply, refresh thread data
+      threadLoading.value = true
+      try {
+        threadData.value = await $fetch(`/api/annotations/${annotationId}`)
+        messageText.value = ''
+        await nextTick()
+        scrollToBottom()
+      } catch (e: any) {
+        console.error('[AnnotationReplyModal] Failed to refresh thread:', e)
+      } finally {
+        threadLoading.value = false
+      }
+    })
   } finally {
     sending.value = false
   }

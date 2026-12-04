@@ -3,7 +3,7 @@ import { db } from '~/lib/db'
 import { annotationMessages, annotations } from '~/lib/annotations-schema'
 import { userAccounts } from '~/lib/auth-schema'
 import { galleries } from '~/lib/gallery-schema'
-import { eq, and, sql } from 'drizzle-orm'
+import { eq, and } from 'drizzle-orm'
 
 export default defineEventHandler(async (event) => {
   const user = event.context.user
@@ -62,14 +62,25 @@ export default defineEventHandler(async (event) => {
       id: annotationMessages.id,
       annotationId: annotationMessages.annotationId,
       userId: annotationMessages.userId,
-      userName: userAccounts.nextcloudUid,
-      displayName: userAccounts.nextcloudUid,
       message: annotationMessages.message,
       createdAt: annotationMessages.createdAt,
-      isEdited: sql<boolean>`false`,
-      editedAt: sql<string>`NULL`,
     })
-    .leftJoin(userAccounts, eq(userAccounts.id, annotationMessages.userId))
 
-  return newMessage
+  // Fetch user info for the reply
+  const userInfo = await db
+    .select({
+      userName: userAccounts.nextcloudUid,
+      displayName: userAccounts.nextcloudUid,
+    })
+    .from(userAccounts)
+    .where(eq(userAccounts.id, user.id))
+    .limit(1)
+
+  return {
+    ...newMessage[0],
+    userName: userInfo[0]?.userName || '',
+    displayName: userInfo[0]?.displayName || '',
+    isEdited: false,
+    editedAt: null,
+  }
 })

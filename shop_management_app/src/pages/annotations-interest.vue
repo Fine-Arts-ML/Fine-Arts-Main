@@ -155,12 +155,12 @@ function openReplyModal(activity: ActivityItem) {
   showReplyModal.value = true
 }
 
-async function handleReply(message: string) {
+async function handleReply(message: string, _annotationId: number, onDone: () => void) {
   if (selectedAnnotation.value) {
     await interest.replyToAnnotation(selectedAnnotation.value.id, message)
-    showReplyModal.value = false
     await interest.fetchActivity()
   }
+  onDone()
 }
 
 async function handleReset() {
