@@ -1,4 +1,4 @@
-et// Annotations Schema Definitions
+// Annotations Schema Definitions
 // This file defines the database schema for likes, claims, annotations, and annotation messages
 // Tables: bre_likes, bre_claims, bre_annotations, bre_annotation_messages
 

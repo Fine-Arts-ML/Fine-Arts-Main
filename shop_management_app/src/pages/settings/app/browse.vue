@@ -703,18 +703,63 @@ onMounted(async () => {
                   <FileText class="w-4 h-4 text-gray-500" />
                   Files ({{ fileBrowserResult.files.length }})
                 </h4>
-                <div class="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-3">
+                
+                <!-- Grid View (Default) -->
+                <div v-if="!listViewMode" class="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-3">
                   <div
                     v-for="file in fileBrowserResult.files"
                     :key="file.fileid"
-                    class="flex flex-col items-center gap-2 p-4 bg-white dark:bg-gray-800 rounded-lg border border-gray-200 dark:border-gray-700 transition-all"
+                    class="flex flex-col items-center gap-2 p-3 bg-white dark:bg-gray-800 rounded-lg border border-gray-200 dark:border-gray-700 transition-all hover:shadow-md"
                   >
-                    <ImageIcon v-if="file.name.match(/\.(jpg|jpeg|png|gif|webp|svg)$/)" class="w-10 h-10 text-purple-500" />
-                    <FileText v-else class="w-10 h-10 text-gray-400" />
-                    <div class="text-center">
-                      <p class="text-sm text-gray-700 dark:text-gray-300 truncate w-full">{{ file.name }}</p>
-                      <p class="text-xs text-gray-500 dark:text-gray-400">{{ formatFileSizeFromBytes(file.size) }}</p>
+                    <!-- Image preview or file icon -->
+                    <div class="w-20 h-20 flex items-center justify-center rounded overflow-hidden bg-gray-100 dark:bg-gray-700">
+                      <template v-if="file.name.match(/\.(jpg|jpeg|png|gif|webp|svg)$/i)">
+                        <img
+                          :src="`/api/files/preview-proxy/${file.fileid}?x=64&y=64`"
+                          :alt="file.name"
+                          class="w-full h-full object-cover"
+                          @error="($event.target as HTMLImageElement).style.display = 'none'"
+                        />
+                      </template>
+                      <ImageIcon v-else class="w-10 h-10 text-purple-500" />
                     </div>
+                    <div class="text-center w-full">
+                      <p class="text-xs text-gray-700 dark:text-gray-300 break-words w-full leading-tight">{{ file.name }}</p>
+                      <p class="text-[10px] text-gray-500 dark:text-gray-400 mt-0.5">{{ formatFileSizeFromBytes(file.size) }}</p>
+                    </div>
+                  </div>
+                </div>
+                
+                <!-- List View -->
+                <div v-else class="bg-white dark:bg-gray-800 rounded-lg border border-gray-200 dark:border-gray-700 overflow-hidden">
+                  <div class="grid grid-cols-12 gap-2 px-4 py-2 bg-gray-50 dark:bg-gray-700 text-xs font-medium text-gray-500 dark:text-gray-400">
+                    <div class="col-span-1"></div>
+                    <div class="col-span-6">Name</div>
+                    <div class="col-span-3">Size</div>
+                    <div class="col-span-2">Modified</div>
+                  </div>
+                  <div
+                    v-for="file in fileBrowserResult.files"
+                    :key="file.fileid"
+                    class="grid grid-cols-12 gap-2 px-4 py-3 items-center hover:bg-gray-50 dark:hover:bg-gray-700 transition-colors"
+                  >
+                    <div class="col-span-1">
+                      <template v-if="file.name.match(/\.(jpg|jpeg|png|gif|webp|svg)$/i)">
+                        <img
+                          :src="`/api/files/preview-proxy/${file.fileid}?x=32&y=32`"
+                          :alt="file.name"
+                          class="w-8 h-8 object-cover rounded"
+                          @error="($event.target as HTMLImageElement).style.display = 'none'"
+                        />
+                      </template>
+                      <ImageIcon v-else class="w-8 h-8 text-purple-500" />
+                    </div>
+                    <div class="col-span-6 flex items-center gap-2">
+                      <FileText class="w-4 h-4 text-gray-400 flex-shrink-0" />
+                      <span class="text-sm text-gray-700 dark:text-gray-300 truncate">{{ file.name }}</span>
+                    </div>
+                    <div class="col-span-3 text-sm text-gray-500 dark:text-gray-400">{{ formatFileSizeFromBytes(file.size) }}</div>
+                    <div class="col-span-2 text-xs text-gray-500 dark:text-gray-400">{{ formatDate(file.mtime / 1000) }}</div>
                   </div>
                 </div>
               </div>
