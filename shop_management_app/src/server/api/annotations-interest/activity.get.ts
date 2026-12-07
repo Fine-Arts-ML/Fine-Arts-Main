@@ -64,11 +64,33 @@ export default defineEventHandler(async (event) => {
     LEFT JOIN oc_filecache fc ON a.file_id = fc.fileid WHERE ${w} ORDER BY a.created_at DESC LIMIT 500
   `))
 
+  // Resolve company names once per user involved in the activity feed —
+  // a user can be assigned to multiple companies (comma-separated).
+  const userIds = [...new Set([
+    ...likesRaw.rows.map((r: any) => Number(r.user_id)),
+    ...claimsRaw.rows.map((r: any) => Number(r.user_id)),
+    ...annotRaw.rows.map((r: any) => Number(r.user_id)),
+  ].filter(id => Number.isFinite(id)))]
+
+  const companyByUser = new Map<number, string>()
+  if (userIds.length > 0) {
+    const companyRows = await db.execute(sql.raw(`
+      SELECT uc.user_id, string_agg(c.name, ', ' ORDER BY c.name) AS company
+      FROM bre_user_companies uc JOIN bre_companies c ON uc.company_id = c.id
+      WHERE uc.user_id IN (${userIds.join(',')})
+      GROUP BY uc.user_id
+    `))
+    for (const r of companyRows.rows) {
+      companyByUser.set(Number(r.user_id), r.company)
+    }
+  }
+
   // Normalize to common shape
   const toRow = (r, types, claimStatuses) => ({
     id: r.id, galleryId: r.gallery_id, fileId: r.file_id, userId: r.user_id,
     galleryName: r.gallery, fileName: r.filename || '', previewUrl: r.thumb,
     userName: r.nextcloud_uid, displayName: r.display,
+    companyName: companyByUser.get(Number(r.user_id)) || null,
     types, claimStatuses, status: null, annotationsCount: 0, unansweredCount: 0,
     annotationIds: [] as number[],
     latestCreatedAt: r.created_at, createdAt: r.created_at
@@ -91,7 +113,7 @@ export default defineEventHandler(async (event) => {
   // Merge annotations into the same group (create row if no like/claim exists)
   for (const r of annotRaw.rows) {
     const k = `${r.gallery_id}-${r.file_id}-${r.user_id}`
-    if (!byKey.has(k)) byKey.set(k, toRow(r, [], []))
+    if (!byKey.has(k)) byKey.set(k, toRow(r, ['annotation'], []))
     const e = byKey.get(k)
     if (!e.types.includes('annotation')) e.types.push('annotation')
     e.annotationsCount += 1

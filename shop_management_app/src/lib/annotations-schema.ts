@@ -1,4 +1,4 @@
-// Annotations Schema Definitions
+et// Annotations Schema Definitions
 // This file defines the database schema for likes, claims, annotations, and annotation messages
 // Tables: bre_likes, bre_claims, bre_annotations, bre_annotation_messages
 
@@ -203,6 +203,7 @@ export interface ActivityItem {
   userId: number
   userName: string
   displayName: string
+  companyName?: string | null
   annotationsCount?: number
   unansweredCount?: number
   annotationIds?: number[]

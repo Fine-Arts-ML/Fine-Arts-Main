@@ -1,4 +1,4 @@
-// Composable for the Annotations & Interest Dashboard
+y// Composable for the Annotations & Interest Dashboard
 import type { ActivityItem, GuestInfo, ClaimStatus } from '@/lib/annotations-schema'
 
 export interface UseAnnotationsInterestReturn {
@@ -114,6 +114,7 @@ export function useAnnotationsInterest(): UseAnnotationsInterestReturn {
         userId: Number(row.userId),
         userName: row.userName || '',
         displayName: row.displayName || '',
+        companyName: row.companyName || null,
         annotationsCount: Number(row.annotationsCount || 0),
         unansweredCount: Number(row.unansweredCount || 0),
         latestCreatedAt: row.latestCreatedAt || row.createdAt || new Date().toISOString(),
