@@ -128,6 +128,17 @@ export function getDashboardUserIds(): number[] {
   return [...dashboardChannels.keys()]
 }
 
+/**
+ * Check whether a user currently has any connected dashboard/SSE client
+ * (admin dashboard or guest "My Activity" dashboard). Used by the notifier to
+ * decide whether the (relatively expensive) per-thread message broadcast is
+ * needed at all.
+ */
+export function hasDashboardClient(userId: number): boolean {
+  const channel = dashboardChannels.get(userId)
+  return !!channel && channel.size > 0
+}
+
 export function broadcastToDashboard(userId: number, event: any) {
   const channel = dashboardChannels.get(userId)
   if (!channel || channel.size === 0) {

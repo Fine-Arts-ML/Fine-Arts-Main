@@ -9,6 +9,7 @@ import {
   Image as ImageIcon,
   Users,
   AlertCircle,
+  Activity,
 } from 'lucide-vue-next'
 
 definePageMeta({
@@ -53,12 +54,24 @@ async function fetchAccessibleGalleries() {
 
 const galleryCount = computed(() => galleries.value.length)
 
+// Unread message count for the "My Activity" entry button badge
+const unreadCount = ref(0)
+
+async function fetchUnreadCount() {
+  try {
+    const summary = await $fetch<{ unreadMessages: number }>('/api/my-activity/summary')
+    unreadCount.value = summary.unreadMessages || 0
+  } catch (e) {
+    // Non-fatal
+  }
+}
+
 // If guest has exactly one gallery, navigate to it
 const shouldAutoNavigate = computed(() => galleryCount.value === 1)
 
 onMounted(async () => {
-  await fetchAccessibleGalleries()
-  
+  await Promise.all([fetchAccessibleGalleries(), fetchUnreadCount()])
+
   // Auto-navigate if only one gallery
   if (shouldAutoNavigate.value && galleries.value.length === 1) {
     router.push(`/gallery/${galleries.value[0].id}`)
@@ -119,6 +132,19 @@ function navigateToGallery(id: number) {
               <span v-if="galleryCount > 1">({{ galleryCount }} galleries available)</span>
             </p>
           </div>
+          <NuxtLink
+            to="/my-activity"
+            class="flex items-center gap-2 h-10 px-4 bg-blue-50 dark:bg-blue-900/30 border border-blue-200 dark:border-blue-800 rounded-lg text-sm font-medium text-blue-700 dark:text-blue-300 hover:bg-blue-100 dark:hover:bg-blue-900/50 transition-colors flex-shrink-0"
+          >
+            <Activity class="w-4 h-4" />
+            My Activity
+            <span
+              v-if="unreadCount > 0"
+              class="inline-flex items-center justify-center min-w-[18px] h-[18px] px-1 rounded-full bg-blue-500 text-white text-[10px] font-semibold"
+            >
+              {{ unreadCount }}
+            </span>
+          </NuxtLink>
         </div>
       </div>
 

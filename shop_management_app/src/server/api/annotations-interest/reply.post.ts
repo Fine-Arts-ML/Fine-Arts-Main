@@ -5,7 +5,8 @@ import { userAccounts } from '~/lib/auth-schema'
 import { galleries } from '~/lib/gallery-schema'
 import { broadcastToAnnotation, broadcastToGallery } from '~/server/utils/eventBus'
 import { notifyDashboardOfThreadChange } from '~/server/utils/dashboardNotifier'
-import { eq, and } from 'drizzle-orm'
+import { broadcastToMyActivity, hasMyActivityClient } from '~/server/utils/myActivityBus'
+import { eq, and, sql } from 'drizzle-orm'
 
 export default defineEventHandler(async (event) => {
   const user = event.context.user
@@ -105,6 +106,26 @@ export default defineEventHandler(async (event) => {
     { id: annotationId, galleryId: annotation.galleryId, fileId: annotation.fileId, userId: annotation.userId },
     'unread_delta'
   )
+
+  // Push the new message to guests watching this thread on their "My Activity"
+  // dashboard so their chat list updates live (badge + preview + ordering).
+  const participants = await db.execute(sql`
+    SELECT user_id FROM bre_annotations WHERE id = ${annotationId}
+    UNION
+    SELECT user_id FROM bre_annotation_messages WHERE annotation_id = ${annotationId}
+  `)
+  for (const row of (participants.rows as any[])) {
+    const participantId = Number(row.user_id)
+    if (participantId === user.id) continue // sender already has the message
+    if (!hasMyActivityClient(participantId)) continue
+    broadcastToMyActivity(participantId, {
+      type: 'new_message',
+      annotationId,
+      galleryId: annotation.galleryId,
+      fileId: Number(annotation.fileId),
+      message: messageData,
+    })
+  }
 
   return messageData
 })

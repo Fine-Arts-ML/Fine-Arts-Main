@@ -5,7 +5,8 @@ import { userAccounts } from '~/lib/auth-schema'
 import { galleryAccess } from '~/lib/gallery-schema'
 import { broadcastToAnnotation, broadcastToGallery } from '~/server/utils/eventBus'
 import { notifyDashboardOfThreadChange } from '~/server/utils/dashboardNotifier'
-import { eq, and } from 'drizzle-orm'
+import { broadcastToMyActivity, hasMyActivityClient } from '~/server/utils/myActivityBus'
+import { eq, and, sql } from 'drizzle-orm'
 
 export default defineEventHandler(async (event) => {
   try {
@@ -100,12 +101,41 @@ export default defineEventHandler(async (event) => {
       'unread_delta'
     )
 
+    // Push the new message to guests watching this thread on their "My Activity"
+    // dashboard so the chat list updates live (badge + preview + ordering).
+    // Only participants with an open my-activity connection receive it.
+    const participants = await getThreadParticipantIds(annotationId)
+    for (const participantId of participants) {
+      if (participantId === user.id) continue // sender already appended optimistically
+      if (!hasMyActivityClient(participantId)) continue
+      broadcastToMyActivity(participantId, {
+        type: 'new_message',
+        annotationId,
+        galleryId: annotation.galleryId,
+        fileId: Number(annotation.fileId),
+        message: messageData,
+      })
+    }
+
     return messageData
   } catch (error: any) {
     if (error.statusCode) throw error
     throw createError({ statusCode: 500, statusMessage: error.message || 'Failed to add message' })
   }
 })
+
+/**
+ * Set of user ids participating in the given thread: the thread author plus
+ * everyone who posted a message in it. Used to target the my-activity broadcast.
+ */
+async function getThreadParticipantIds(annotationId: number): Promise<number[]> {
+  const rows = await db.execute(sql`
+    SELECT user_id FROM bre_annotations WHERE id = ${annotationId}
+    UNION
+    SELECT user_id FROM bre_annotation_messages WHERE annotation_id = ${annotationId}
+  `)
+  return (rows.rows as any[]).map((r) => Number(r.user_id))
+}
 
 // Helper to check gallery access
 async function checkGalleryAccess(event: any, galleryId: number, user: any): Promise<boolean> {

@@ -8,7 +8,7 @@ import {
   GalleryVertical, ClipboardList, Tag, ScanLine,
   PenTool, CheckSquare, RotateCw, Brain, FolderOpen, Users, MessageSquare,
   // Guest sidebar icons
-  Loader2, EyeOff,
+  Loader2, EyeOff, Activity,
 } from 'lucide-vue-next'
 import { useTheme } from '~/composables/useTheme'
 import { useAuth } from '~/composables/useAuth'
@@ -21,6 +21,20 @@ const route = useRoute()
 // Guest gallery data (only loaded when user is guest)
 const guestGalleries = ref<Array<{ id: number; name: string; imageCount?: number }>>([])
 const guestGalleriesLoading = ref(false)
+
+// Guest unread-message badge for the "My Activity" sidebar link
+const guestUnreadCount = ref(0)
+let guestSummaryTimer: ReturnType<typeof setInterval> | null = null
+
+async function fetchGuestUnread() {
+  if (!isGuest.value) return
+  try {
+    const summary = await $fetch<{ unreadMessages: number }>('/api/my-activity/summary')
+    guestUnreadCount.value = summary.unreadMessages || 0
+  } catch (e) {
+    // Non-fatal — the badge simply stays at its current value
+  }
+}
 
 async function fetchGuestGalleries() {
   if (!isGuest.value) return
@@ -37,14 +51,31 @@ async function fetchGuestGalleries() {
   } finally {
     guestGalleriesLoading.value = false
   }
+  await fetchGuestUnread()
 }
 
 // Watch for guest role changes and fetch galleries
 watch(isGuest, (newIsGuest) => {
   if (newIsGuest) {
     fetchGuestGalleries()
+    startGuestUnreadPolling()
   }
 })
+
+// Refresh the unread badge periodically while a guest is signed in.
+// (The dedicated dashboard page uses SSE for instant updates; the sidebar
+// badge only needs to be approximately current.)
+function startGuestUnreadPolling() {
+  if (guestSummaryTimer) return
+  guestSummaryTimer = setInterval(fetchGuestUnread, 60000)
+}
+
+function stopGuestUnreadPolling() {
+  if (guestSummaryTimer) {
+    clearInterval(guestSummaryTimer)
+    guestSummaryTimer = null
+  }
+}
 
 // Section expand/collapse state — all collapsed by default
 const sectionState = ref<Record<string, boolean>>({
@@ -95,14 +126,24 @@ onMounted(() => {
   // Fetch guest galleries if user is a guest (for guests already logged in on mount)
   if (isGuest.value) {
     fetchGuestGalleries()
+    startGuestUnreadPolling()
   }
 })
 
 // Watch for route changes and auto-expand relevant section
 watch(() => route.path, autoExpandSection)
 
+// Refresh the guest unread badge whenever the guest navigates (so reading a
+// thread clears the badge without a manual refresh)
+watch(() => route.path, () => {
+  if (isGuest.value) {
+    fetchGuestUnread()
+  }
+})
+
 onUnmounted(() => {
   document.removeEventListener('mousedown', handleOutsideClick)
+  stopGuestUnreadPolling()
 })
 
 const collapsed = ref(false)
@@ -261,6 +302,26 @@ async function handleLogout() {
                 </li>
               </div>
             </transition>
+          </li>
+          <!-- My Activity (guests only) -->
+          <li v-if="isGuest">
+            <NuxtLink
+              to="/my-activity"
+              class="flex items-center justify-between gap-2 px-3 py-2 rounded-md transition-colors"
+              active-class="bg-blue-100 dark:bg-blue-900/20 text-blue-700 dark:text-blue-300"
+              inactive-class="text-gray-600 dark:text-gray-400 hover:bg-gray-50 dark:hover:bg-gray-700/50"
+            >
+              <div class="flex items-center gap-3 min-w-0">
+                <Activity class="w-4 h-4 opacity-80 flex-shrink-0" />
+                <span class="text-sm font-normal truncate">My Activity</span>
+              </div>
+              <span
+                v-if="guestUnreadCount > 0"
+                class="inline-flex items-center justify-center min-w-[18px] h-[18px] px-1 rounded-full bg-blue-500 text-white text-[10px] font-semibold flex-shrink-0"
+              >
+                {{ guestUnreadCount }}
+              </span>
+            </NuxtLink>
           </li>
           <!-- Galleries section (authenticated users only) -->
           <li v-if="isAuthenticated">

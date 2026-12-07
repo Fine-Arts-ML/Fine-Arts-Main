@@ -13,7 +13,7 @@ import { db } from '~/lib/db'
 import { annotations, annotationMessages, annotationReads } from '~/lib/annotations-schema'
 import { galleryAccess } from '~/lib/gallery-schema'
 import { userAccounts } from '~/lib/auth-schema'
-import { eq, and, sql } from 'drizzle-orm'
+import { eq, and, sql, inArray } from 'drizzle-orm'
 import { broadcastToDashboard, getDashboardUserIds } from './eventBus'
 
 /**
@@ -69,6 +69,11 @@ async function computeViewerUnreadCount(annotationId: number, viewerId: number):
  * For each viewer with gallery access, computes their authoritative unread
  * count for the thread and sends it to their personal channel.
  *
+ * Guests may also connect (via /api/my-activity/events). For a guest viewer we
+ * only emit when the guest PARTICIPATES in the thread (started it or posted in
+ * it) — otherwise their "My Activity" unread counter would be polluted with
+ * threads they know nothing about. Admin/user viewers are unaffected.
+ *
  * @param annotation - the annotation row (must include id, galleryId, fileId, userId)
  * @param eventType - 'unread_delta' (new message) or 'thread_read' (viewer read it)
  */
@@ -84,7 +89,28 @@ export async function notifyDashboardOfThreadChange(
   const fileId = Number(annotation.fileId)
   const threadUserId = annotation.userId
 
+  // Roles of all connected viewers, resolved in one query
+  const roleRows = await db
+    .select({ id: userAccounts.id, role: userAccounts.role })
+    .from(userAccounts)
+    .where(inArray(userAccounts.id, viewerIds))
+  const roleMap = new Map<number, string>(roleRows.map((r) => [Number(r.id), r.role]))
+
+  // Guests only care about threads they participate in — resolve once per call
+  let guestParticipants: Set<number> | null = null
+  const needsParticipantCheck = viewerIds.some((id) => roleMap.get(id) === 'guest')
+  if (needsParticipantCheck) {
+    guestParticipants = await getThreadParticipantIds(annotationId)
+  }
+
   for (const viewerId of viewerIds) {
+    const viewerRole = roleMap.get(viewerId)
+
+    // Guests only receive events for threads they participate in
+    if (viewerRole === 'guest') {
+      if (!guestParticipants?.has(viewerId)) continue
+    }
+
     // Skip viewers without access to this gallery
     const hasAccess = await viewerHasGalleryAccess(viewerId, galleryId)
     if (!hasAccess) continue
@@ -102,4 +128,17 @@ export async function notifyDashboardOfThreadChange(
       unreadCount,
     })
   }
+}
+
+/**
+ * Set of user ids participating in the given thread: the thread author plus
+ * everyone who posted a message in it.
+ */
+async function getThreadParticipantIds(annotationId: number): Promise<Set<number>> {
+  const rows = await db.execute(sql`
+    SELECT user_id FROM bre_annotations WHERE id = ${annotationId}
+    UNION
+    SELECT user_id FROM bre_annotation_messages WHERE annotation_id = ${annotationId}
+  `)
+  return new Set((rows.rows as any[]).map((r) => Number(r.user_id)))
 }

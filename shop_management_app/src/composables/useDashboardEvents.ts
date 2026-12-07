@@ -1,6 +1,9 @@
 // Composable for the Annotations & Interest dashboard SSE
 // Receives targeted counter updates (annotation_unread_delta) so the unread
 // counter updates without refetching the entire activity list.
+//
+// The endpoint is configurable so the guest "My Activity" dashboard can reuse
+// the exact same event contract against /api/my-activity/events.
 
 import { ref, onUnmounted } from 'vue'
 
@@ -17,14 +20,17 @@ export interface ThreadCountEvent {
   unreadCount: number
 }
 
-export function useDashboardEvents(onThreadCount: (event: ThreadCountEvent) => void) {
+export function useDashboardEvents(
+  onThreadCount: (event: ThreadCountEvent) => void,
+  url: string = '/api/annotations-interest/events'
+) {
   const isConnected = ref(false)
   let eventSource: EventSource | null = null
 
   function connect() {
     if (eventSource) return
 
-    eventSource = new EventSource('/api/annotations-interest/events')
+    eventSource = new EventSource(url)
 
     eventSource.onopen = () => {
       isConnected.value = true
@@ -37,8 +43,12 @@ export function useDashboardEvents(onThreadCount: (event: ThreadCountEvent) => v
         if (data.type === 'connected') {
           return // Initial connection event, ignore
         }
-        if (data.type === 'annotation_unread_delta' || data.type === 'thread_read') {
-          onThreadCount(data as ThreadCountEvent)
+        if (
+          data.type === 'annotation_unread_delta' ||
+          data.type === 'thread_read' ||
+          data.type === 'new_message'
+        ) {
+          onThreadCount(data as any)
         }
       } catch (e) {
         console.error('[SSE-dashboard] Failed to parse event:', e)
