@@ -424,7 +424,7 @@ onMounted(async () => {
 
     <!-- Browse Interface -->
     <div class="bg-white dark:bg-gray-800 rounded-lg border border-gray-200 dark:border-gray-700 overflow-hidden">
-      <div class="flex h-[600px] gap-0">
+      <div class="flex h-[calc(100vh-240px)] min-h-[450px] max-h-[1400px] gap-0">
         <!-- Sidebar - User List with Role Filter -->
         <div class="w-80 bg-white dark:bg-gray-800 border-r border-gray-200 dark:border-gray-700 flex flex-col">
           <!-- Sidebar Header -->
@@ -754,8 +754,7 @@ onMounted(async () => {
                       </template>
                       <ImageIcon v-else class="w-8 h-8 text-purple-500" />
                     </div>
-                    <div class="col-span-6 flex items-center gap-2">
-                      <FileText class="w-4 h-4 text-gray-400 flex-shrink-0" />
+                    <div class="col-span-6 flex items-center">
                       <span class="text-sm text-gray-700 dark:text-gray-300 truncate">{{ file.name }}</span>
                     </div>
                     <div class="col-span-3 text-sm text-gray-500 dark:text-gray-400">{{ formatFileSizeFromBytes(file.size) }}</div>
