@@ -7,6 +7,7 @@ export interface UseClaimsReturn {
   error: Ref<string | null>
   fetchClaims: () => Promise<ClaimWithUser[]>
   createClaim: (fileId?: number) => Promise<Claim>
+  revokeClaim: (fileId?: number) => Promise<void>
   updateClaimStatus: (claimId: number, status: ClaimStatus) => Promise<Claim>
   getClaimStatus: (fileId: number) => ClaimStatus | null
   hasActiveClaim: (fileId: number) => boolean
@@ -59,6 +60,29 @@ export function useClaims(galleryId: Ref<number>, userId?: Ref<number>): UseClai
     }
   }
 
+  async function revokeClaim(targetFileId?: number): Promise<void> {
+    if (!targetFileId) {
+      throw new Error('fileId is required')
+    }
+
+    loading.value = true
+    error.value = null
+
+    try {
+      await $fetch(
+        `/api/galleries/${galleryId.value}/images/${targetFileId}/claims`,
+        { method: 'DELETE', body: { fileId: targetFileId } }
+      )
+      // Remove the claim from local state
+      claims.value = claims.value.filter(c => c.fileId !== targetFileId)
+    } catch (err: any) {
+      error.value = err.statusMessage || 'Failed to revoke claim'
+      throw err
+    } finally {
+      loading.value = false
+    }
+  }
+
   async function updateClaimStatus(claimId: number, status: ClaimStatus): Promise<Claim> {
     loading.value = true
     error.value = null
@@ -102,6 +126,7 @@ export function useClaims(galleryId: Ref<number>, userId?: Ref<number>): UseClai
     error,
     fetchClaims,
     createClaim,
+    revokeClaim,
     updateClaimStatus,
     getClaimStatus,
     hasActiveClaim,

@@ -1,29 +1,27 @@
 <!-- ClaimButton.vue - Claim button with status badge for gallery images -->
 <template>
-  <div class="claim-button-wrapper">
+  <div class="inline-block">
     <button
-      :class="['claim-button', `status-${status}`, { loading }]"
+      class="inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-50 cursor-pointer whitespace-nowrap"
+      :class="statusClasses"
       :disabled="loading"
       @click="handleClaim"
       :title="claimTooltip"
     >
-      <span class="claim-icon">
-        <svg v-if="status === 'claimed'" width="14" height="14" viewBox="0 0 24 24" fill="currentColor">
-          <path d="M9 16.17L4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41L9 16.17z"/>
-        </svg>
-        <svg v-else-if="status === 'declined'" width="14" height="14" viewBox="0 0 24 24" fill="currentColor">
-          <path d="M19 6.41L17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12 19 6.41z"/>
-        </svg>
-        <svg v-else width="14" height="14" viewBox="0 0 24 24" fill="currentColor">
-          <path d="M2 20h20v-4H2v4zm2-3h2v2H4v-2zM2 4v4h20V4H2zm4 3H4V5h2v2zm-4 7h20v-4H2v4zm2-3h2v2H4v-2z"/>
-        </svg>
+      <span class="flex items-center">
+        <CircleCheck v-if="status === 'claimed'" class="w-3.5 h-3.5" />
+        <CircleX v-else-if="status === 'declined'" class="w-3.5 h-3.5" />
+        <Clock v-else-if="status === 'pending'" class="w-3.5 h-3.5" />
+        <BookmarkPlus v-else class="w-3.5 h-3.5" />
       </span>
-      <span class="claim-label">{{ claimLabel }}</span>
+      <span>{{ claimLabel }}</span>
     </button>
   </div>
 </template>
 
 <script setup lang="ts">
+import { computed } from 'vue'
+import { CircleCheck, CircleX, Clock, BookmarkPlus } from 'lucide-vue-next'
 import { useClaims } from '@/composables/useClaims'
 
 const props = defineProps<{
@@ -37,12 +35,28 @@ const emit = defineEmits<{
   update: []
 }>()
 
-const { createClaim, updateClaimStatus, loading } = useClaims(
+const { createClaim, revokeClaim, updateClaimStatus, loading } = useClaims(
   computed(() => props.galleryId)
 )
 
 const status = computed(() => props.claimStatus || null)
 const isClaimed = computed(() => status.value !== null)
+// Guests can revoke their own claim only while it is still pending
+const canRevoke = computed(() => status.value === 'pending')
+
+// Status colors follow DESIGN_PLAN.md §5.5 badge status colors (light/dark)
+const statusClasses = computed(() => {
+  switch (status.value) {
+    case 'pending':
+      return 'bg-yellow-100 text-yellow-800 border-yellow-500 dark:bg-yellow-900/30 dark:text-yellow-300 hover:bg-yellow-200 dark:hover:bg-yellow-900/50'
+    case 'claimed':
+      return 'bg-green-100 text-green-800 border-green-500 dark:bg-green-900/30 dark:text-green-300 hover:bg-green-200 dark:hover:bg-green-900/50'
+    case 'declined':
+      return 'bg-red-100 text-red-800 border-red-500 dark:bg-red-900/30 dark:text-red-300 hover:bg-red-200 dark:hover:bg-red-900/50'
+    default:
+      return 'bg-background text-foreground border-input hover:bg-accent hover:text-accent-foreground'
+  }
+})
 
 const claimLabel = computed(() => {
   switch (status.value) {
@@ -55,7 +69,7 @@ const claimLabel = computed(() => {
 
 const claimTooltip = computed(() => {
   switch (status.value) {
-    case 'pending': return 'Claim is pending'
+    case 'pending': return 'Click to revoke your claim'
     case 'claimed': return 'Claim has been settled'
     case 'declined': return 'Claim was declined'
     default: return 'Express interest in this image'
@@ -63,77 +77,23 @@ const claimTooltip = computed(() => {
 })
 
 async function handleClaim() {
+  console.log('[ClaimButton] handleClaim called for fileId:', props.fileId, 'status:', status.value)
   try {
-    if (!isClaimed.value) {
+    if (canRevoke.value) {
+      // Revoke the pending claim
+      await revokeClaim(props.fileId)
+      console.log('[ClaimButton] revokeClaim succeeded')
+    } else if (!isClaimed.value) {
+      // Create a new claim (allowed from 'declined' or no claim)
       await createClaim(props.fileId)
+      console.log('[ClaimButton] createClaim succeeded')
     }
     emit('update')
   } catch (err: any) {
+    console.error('[ClaimButton] Failed to handle claim:', err)
     if (err.status !== 409) { // Ignore conflict errors (already claimed)
       console.error('Failed to handle claim:', err)
     }
   }
 }
 </script>
-
-<style scoped>
-.claim-button-wrapper {
-  display: inline-block;
-}
-
-.claim-button {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  padding: 4px 10px;
-  border: 1px solid var(--border-color, #ddd);
-  border-radius: 16px;
-  cursor: pointer;
-  font-size: 13px;
-  font-weight: 500;
-  transition: all 0.2s ease;
-}
-
-.claim-button.status-none {
-  background: white;
-  color: var(--text-color, #333);
-  border-color: var(--border-color, #ddd);
-}
-
-.claim-button.status-pending {
-  background: #fff3cd;
-  color: #856404;
-  border-color: #ffc107;
-}
-
-.claim-button.status-claimed {
-  background: #d4edda;
-  color: #155724;
-  border-color: #28a745;
-}
-
-.claim-button.status-declined {
-  background: #f8d7da;
-  color: #721c24;
-  border-color: #dc3545;
-}
-
-.claim-button:hover:not(:disabled) {
-  filter: brightness(0.95);
-  transform: translateY(-1px);
-}
-
-.claim-button:disabled {
-  opacity: 0.6;
-  cursor: not-allowed;
-}
-
-.claim-icon {
-  display: flex;
-  align-items: center;
-}
-
-.claim-label {
-  white-space: nowrap;
-}
-</style>

@@ -1,6 +1,7 @@
 // Get all likes for a gallery image
 import { db } from '~/lib/db'
 import { likes } from '~/lib/annotations-schema'
+import { galleryAccess } from '~/lib/gallery-schema'
 import { userAccounts } from '~/lib/auth-schema'
 import { eq, and } from 'drizzle-orm'
 
@@ -55,7 +56,21 @@ async function checkGalleryAccess(event: any, galleryId: number, user: any): Pro
   if (user.role === 'admin' || user.role === 'user') {
     return true // Admin/user can see all galleries
   }
-  // Guest can only see galleries explicitly attached to their account
+  // For guests, check both allowedGalleryIds AND bre_gallery_access table
   const allowedIds = user.allowedGalleryIds || []
-  return allowedIds.includes(galleryId)
+  if (allowedIds.includes(galleryId)) {
+    return true
+  }
+  // Check gallery access table for guest user
+  const accessRows = await db
+    .select()
+    .from(galleryAccess)
+    .where(
+      and(
+        eq(galleryAccess.galleryId, galleryId),
+        eq(galleryAccess.guestUserId, user.id)
+      )
+    )
+    .limit(1)
+  return accessRows.length > 0
 }

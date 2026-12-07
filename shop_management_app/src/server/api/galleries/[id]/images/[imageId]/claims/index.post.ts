@@ -1,15 +1,19 @@
 // Create a claim for a gallery image
 import { db } from '~/lib/db'
 import { claims } from '~/lib/annotations-schema'
+import { galleryAccess } from '~/lib/gallery-schema'
 import { userAccounts } from '~/lib/auth-schema'
 import { eq, and } from 'drizzle-orm'
 
 export default defineEventHandler(async (event) => {
   try {
+    console.log('[CLAIMS API] Event context user:', event.context.user)
     const user = event.context.user
     if (!user) {
+      console.log('[CLAIMS API] No user in context - returning 401')
       throw createError({ statusCode: 401, statusMessage: 'Unauthorized' })
     }
+    console.log('[CLAIMS API] User authenticated:', user.id, user.role)
 
     const galleryId = parseInt(getRouterParam(event, 'id') || '0', 10)
     const imageId = parseInt(getRouterParam(event, 'imageId') || '0', 10)
@@ -96,6 +100,21 @@ async function checkGalleryAccess(event: any, galleryId: number, user: any): Pro
   if (user.role === 'admin' || user.role === 'user') {
     return true
   }
+  // For guests, check both allowedGalleryIds AND bre_gallery_access table
   const allowedIds = user.allowedGalleryIds || []
-  return allowedIds.includes(galleryId)
+  if (allowedIds.includes(galleryId)) {
+    return true
+  }
+  // Check gallery access table for guest user
+  const accessRows = await db
+    .select()
+    .from(galleryAccess)
+    .where(
+      and(
+        eq(galleryAccess.galleryId, galleryId),
+        eq(galleryAccess.guestUserId, user.id)
+      )
+    )
+    .limit(1)
+  return accessRows.length > 0
 }
