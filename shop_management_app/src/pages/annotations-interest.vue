@@ -59,14 +59,6 @@
       </div>
     </div>
 
-    <!-- Error toast -->
-    <div
-      v-if="interest.error"
-      class="fixed bottom-4 right-4 bg-destructive text-destructive-foreground px-4 py-3 rounded-lg shadow-lg max-w-md"
-    >
-      <p class="text-sm">{{ interest.error }}</p>
-      <button @click="interest.error = null" class="text-xs mt-2 underline">Dismiss</button>
-    </div>
   </div>
 </template>
 

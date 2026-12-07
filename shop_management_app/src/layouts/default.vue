@@ -648,7 +648,7 @@ async function handleLogout() {
             <span>Login</span>
           </NuxtLink>
         </div>
-        <p class="text-xs text-gray-500 dark:text-gray-400 mt-2 text-center">Shop Management v0.0.1</p>
+        <p class="text-xs text-gray-500 dark:text-gray-400 mt-2 text-center">Shop Management v0.9.0</p>
       </div>
     </aside>
 
