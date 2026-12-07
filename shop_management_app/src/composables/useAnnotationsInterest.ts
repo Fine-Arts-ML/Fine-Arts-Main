@@ -1,4 +1,4 @@
-y// Composable for the Annotations & Interest Dashboard
+// Composable for the Annotations & Interest Dashboard
 import type { ActivityItem, GuestInfo, ClaimStatus } from '@/lib/annotations-schema'
 
 export interface UseAnnotationsInterestReturn {
