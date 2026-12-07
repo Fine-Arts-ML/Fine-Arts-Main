@@ -13,13 +13,15 @@ import { ocUsers, userAccounts } from '~/lib/auth-schema'
 import { getDb } from '~/lib/db'
 
 export default defineEventHandler(async (event) => {
-  // Check if seed admin is enabled (disable after initial setup)
-  const seedEnabled = process.env.SEED_ADMIN_ENABLED !== 'false'
-  
+  // Check if seed admin is enabled (disable after initial setup).
+  // NOTE: the endpoint is ENABLED ONLY when SEED_ADMIN_ENABLED is explicitly
+  // set to 'true' — an unset or misconfigured variable no longer exposes it.
+  const seedEnabled = process.env.SEED_ADMIN_ENABLED === 'true'
+
   if (!seedEnabled) {
-    throw createError({ 
-      statusCode: 403, 
-      statusMessage: 'Admin seeding is disabled. Set SEED_ADMIN_ENABLED=true to enable.' 
+    throw createError({
+      statusCode: 403,
+      statusMessage: 'Admin seeding is disabled. Set SEED_ADMIN_ENABLED=true to enable.'
     })
   }
 
@@ -54,7 +56,7 @@ export default defineEventHandler(async (event) => {
     // Update role to admin if already exists
     await db
       .update(userAccounts)
-      .set({ role: 'admin', updatedAt: new Date().toISOString() })
+      .set({ role: 'admin', updatedAt: new Date() })
       .where(eq(userAccounts.nextcloudUid, username))
     
     return { 

@@ -22,6 +22,11 @@ export function getDb() {
       database: dbName,
       user: dbUser,
       password: dbPassword,
+      // Explicit pool configuration (see code-audit-report.md §2.2):
+      // bounded connections + timeouts prevent connection churn/exhaustion.
+      max: Number(process.env.DB_POOL_MAX) || 20,
+      idleTimeoutMillis: 30000,
+      connectionTimeoutMillis: 5000,
     })
   }
   return drizzle(pool, { schema: { ...mainSchema, ...authSchema, ...nextcloudSchema, ...gallerySchema } })

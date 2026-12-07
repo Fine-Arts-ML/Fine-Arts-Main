@@ -2,6 +2,7 @@
 // Likes, claims, and annotations from the same user on the same image are
 // merged into a single row with aggregated types, claim statuses, and annotation counts.
 // Company-scoped: guests only see their company's activity
+// Security: all user-supplied values are bound as query parameters (no string interpolation).
 import { db } from '~/lib/db'
 import { sql } from 'drizzle-orm'
 
@@ -15,39 +16,48 @@ export default defineEventHandler(async (event) => {
   const statusFilter = query.status ? String(query.status) : 'all'
   const galleryId = query.galleryId ? parseInt(String(query.galleryId), 10) : 0
   const guestId = query.guestId ? parseInt(String(query.guestId), 10) : 0
-  const search = query.search ? String(query.search).replace(/'/g, "''") : ''
+  const search = query.search ? String(query.search) : ''
   const hasAnnotationsParam = query.hasAnnotations
 
-  let w = '1=1'
-  if (galleryId > 0) w += ` AND g.id = ${galleryId}`
-  if (guestId > 0) w += ` AND la.id = ${guestId}`
-  if (search.length > 0) w += ` AND (g.name ILIKE '%${search}%' OR la.nextcloud_uid ILIKE '%${search}%')`
+  // Build the WHERE clause with drizzle sql`` fragments so every value is
+  // parameter-bound (no string interpolation of user input). Fragments compose
+  // across the three queries below; each fragment carries its own param(s), so
+  // drizzle can bind them in the correct order per query.
+  const whereParts: ReturnType<typeof sql>[] = []
+  if (galleryId > 0) whereParts.push(sql`g.id = ${galleryId}`)
+  if (guestId > 0) whereParts.push(sql`la.id = ${guestId}`)
+  if (search.length > 0) whereParts.push(sql`(g.name ILIKE ${`%${search}%`} OR la.nextcloud_uid ILIKE ${`%${search}%`})`)
+  const whereClause = whereParts.length > 0
+    ? sql.join(whereParts, sql` AND `)
+    : sql.raw('1=1')
 
   // Fetch likes
-  const likesRaw = await db.execute(sql.raw(`
+  const likesRaw = await db.execute(sql`
     SELECT l.id, l.gallery_id, l.file_id, l.user_id, g.name AS gallery,
            fc.name AS filename, '/api/files/preview-proxy/' || l.file_id || '?x=64&y=64' AS thumb,
            la.nextcloud_uid, la.nextcloud_uid AS display, l.created_at
     FROM bre_likes l JOIN bre_galleries g ON l.gallery_id = g.id
     JOIN bre_user_accounts la ON l.user_id = la.id
-    LEFT JOIN oc_filecache fc ON l.file_id = fc.fileid WHERE ${w} ORDER BY l.created_at DESC LIMIT 500
-  `))
+    LEFT JOIN oc_filecache fc ON l.file_id = fc.fileid WHERE ${whereClause} ORDER BY l.created_at DESC LIMIT 500
+  `)
 
   // Fetch claims (include claim id so the admin can resolve claim status)
-  const claimsRaw = await db.execute(sql.raw(`
+  const claimsRaw = await db.execute(sql`
     SELECT c.id AS claim_id, c.gallery_id, c.file_id, c.user_id, g.name AS gallery,
            fc.name AS filename, '/api/files/preview-proxy/' || c.file_id || '?x=64&y=64' AS thumb,
            la.nextcloud_uid, la.nextcloud_uid AS display, c.status, c.created_at
     FROM bre_claims c JOIN bre_galleries g ON c.gallery_id = g.id
     JOIN bre_user_accounts la ON c.user_id = la.id
-    LEFT JOIN oc_filecache fc ON c.file_id = fc.fileid WHERE ${w} ORDER BY c.created_at DESC LIMIT 500
-  `))
+    LEFT JOIN oc_filecache fc ON c.file_id = fc.fileid WHERE ${whereClause} ORDER BY c.created_at DESC LIMIT 500
+  `)
 
   // Fetch annotations with per-thread message counts and read-state-based unanswered counts.
   // "Unanswered" = messages from OTHER users posted AFTER the viewer's last read of the thread
   // (same logic as the per-user hasUnanswered in the gallery annotations endpoint).
   const viewerId = user.id
-  const annotRaw = await db.execute(sql.raw(`
+  // viewerId comes from the server-side session (always numeric) and is bound
+  // as a parameter — never string-interpolated into SQL.
+  const annotRaw = await db.execute(sql`
     SELECT a.id, a.gallery_id, a.file_id, a.user_id, g.name AS gallery,
            fc.name AS filename, '/api/files/preview-proxy/' || a.file_id || '?x=64&y=64' AS thumb,
            la.nextcloud_uid, la.nextcloud_uid AS display, a.created_at,
@@ -61,8 +71,8 @@ export default defineEventHandler(async (event) => {
                   '1970-01-01'::timestamp)) AS unread_count
     FROM bre_annotations a JOIN bre_galleries g ON a.gallery_id = g.id
     JOIN bre_user_accounts la ON a.user_id = la.id
-    LEFT JOIN oc_filecache fc ON a.file_id = fc.fileid WHERE ${w} ORDER BY a.created_at DESC LIMIT 500
-  `))
+    LEFT JOIN oc_filecache fc ON a.file_id = fc.fileid WHERE ${whereClause} ORDER BY a.created_at DESC LIMIT 500
+  `)
 
   // Resolve company names once per user involved in the activity feed —
   // a user can be assigned to multiple companies (comma-separated).
@@ -74,19 +84,28 @@ export default defineEventHandler(async (event) => {
 
   const companyByUser = new Map<number, string>()
   if (userIds.length > 0) {
-    const companyRows = await db.execute(sql.raw(`
+    const companyRows = await db.execute(sql`
       SELECT uc.user_id, string_agg(c.name, ', ' ORDER BY c.name) AS company
       FROM bre_user_companies uc JOIN bre_companies c ON uc.company_id = c.id
-      WHERE uc.user_id IN (${userIds.join(',')})
+      WHERE uc.user_id IN (${sql.join(userIds.map(id => sql`${id}`), sql`, `)})
       GROUP BY uc.user_id
-    `))
-    for (const r of companyRows.rows) {
+    `)
+    for (const r of companyRows.rows as any[]) {
       companyByUser.set(Number(r.user_id), r.company)
     }
   }
 
   // Normalize to common shape
-  const toRow = (r, types, claimStatuses) => ({
+  interface ActivityRow {
+    id: any; galleryId: any; fileId: any; userId: any;
+    galleryName: string; fileName: string; previewUrl: string;
+    userName: string; displayName: string; companyName: string | null;
+    types: string[]; claimStatuses: string[]; status: string | null;
+    annotationsCount: number; unansweredCount: number;
+    annotationIds: number[]; claimIds: number[];
+    latestCreatedAt: any; createdAt: any
+  }
+  const toRow = (r: any, types: string[], claimStatuses: string[]): ActivityRow => ({
     id: r.id, galleryId: r.gallery_id, fileId: r.file_id, userId: r.user_id,
     galleryName: r.gallery, fileName: r.filename || '', previewUrl: r.thumb,
     userName: r.nextcloud_uid, displayName: r.display,
@@ -100,11 +119,11 @@ export default defineEventHandler(async (event) => {
   // Merge likes + claims + annotations by key (gallery_id-file_id-user_id)
   const byKey = new Map<string, any>()
 
-  for (const r of likesRaw.rows) {
+  for (const r of likesRaw.rows as any[]) {
     const k = `${r.gallery_id}-${r.file_id}-${r.user_id}`
     if (!byKey.has(k)) byKey.set(k, toRow(r, ['like'], []))
   }
-  for (const r of claimsRaw.rows) {
+  for (const r of claimsRaw.rows as any[]) {
     const k = `${r.gallery_id}-${r.file_id}-${r.user_id}`
     if (!byKey.has(k)) byKey.set(k, toRow(r, ['claim'], []))
     const e = byKey.get(k)
@@ -114,7 +133,7 @@ export default defineEventHandler(async (event) => {
     if (r.claim_id) e.claimIds.push(Number(r.claim_id))
   }
   // Merge annotations into the same group (create row if no like/claim exists)
-  for (const r of annotRaw.rows) {
+  for (const r of annotRaw.rows as any[]) {
     const k = `${r.gallery_id}-${r.file_id}-${r.user_id}`
     if (!byKey.has(k)) byKey.set(k, toRow(r, ['annotation'], []))
     const e = byKey.get(k)
@@ -145,7 +164,7 @@ export default defineEventHandler(async (event) => {
     }
   }
 
-  rows.sort((a, b) => new Date(b.latestCreatedAt) - new Date(a.latestCreatedAt))
+  rows.sort((a: ActivityRow, b: ActivityRow) => new Date(b.latestCreatedAt).getTime() - new Date(a.latestCreatedAt).getTime())
 
   return rows.slice(0, 500)
 })

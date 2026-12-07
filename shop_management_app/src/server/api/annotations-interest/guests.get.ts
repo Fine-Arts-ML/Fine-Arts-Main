@@ -1,5 +1,6 @@
 // Get distinct list of guests who have activity (likes, claims, annotations)
 // Company-scoped: admin/user only, with optional company filtering
+// Security: all user-supplied values are bound as query parameters (no string interpolation).
 import { db } from '~/lib/db'
 import { sql } from 'drizzle-orm'
 
@@ -16,43 +17,38 @@ export default defineEventHandler(async (event) => {
 
   const query = getQuery(event)
   const galleryId = query.galleryId ? parseInt(String(query.galleryId), 10) : 0
-  const search = query.search ? String(query.search).replace(/'/g, "''") : ''
+  const search = query.search ? String(query.search) : ''
 
-  // Build WHERE clause parts for the UNION subqueries
-  // Build per-table WHERE clauses for the UNION subqueries
-  let likesWhere = '1=1'
-  let claimsWhere = '1=1'
-  let annotationsWhere = '1=1'
-  if (galleryId > 0) {
-    likesWhere = `gallery_id = ${galleryId}`
-    claimsWhere = `gallery_id = ${galleryId}`
-    annotationsWhere = `gallery_id = ${galleryId}`
-  }
+  // Build parameter-bound fragments with drizzle's sql`` template.
+  // Only static strings are ever spliced in; all user input is bound as a query
+  // parameter, so there is no SQL injection surface. The same fragment objects
+  // are reused across the three UNION branches — drizzle collects each
+  // fragment's params in query order automatically.
+  const galleryClause = galleryId > 0 ? sql`gallery_id = ${galleryId}` : sql.raw('1=1')
 
-  let searchWhere = ''
-  if (search.length > 0) {
-    searchWhere = ` AND (ua.nextcloud_uid ILIKE '%${search}%' OR ua.nextcloud_uid ILIKE '%${search}%')`
-  }
+  const searchClause = search.length > 0
+    ? sql`(ua.nextcloud_uid ILIKE ${`%${search}%`} OR ua.nextcloud_uid ILIKE ${`%${search}%`})`
+    : sql.raw('1=1')
 
-  const rows = await db.execute(sql.raw(`
+  const rows = await db.execute(sql`
     SELECT
       sub.user_id AS "userId",
       COUNT(*)::integer AS "activityCount",
       MAX(ua.nextcloud_uid) AS "userName",
       MAX(ua.nextcloud_uid) AS "displayName"
     FROM (
-      SELECT user_id FROM bre_likes WHERE ${likesWhere}
+      SELECT user_id FROM bre_likes WHERE ${galleryClause}
       UNION ALL
-      SELECT user_id FROM bre_claims WHERE ${claimsWhere}
+      SELECT user_id FROM bre_claims WHERE ${galleryClause}
       UNION ALL
-      SELECT user_id FROM bre_annotations WHERE ${annotationsWhere}
+      SELECT user_id FROM bre_annotations WHERE ${galleryClause}
     ) sub
     JOIN bre_user_accounts ua ON ua.id = sub.user_id
-    WHERE 1=1 ${searchWhere}
+    WHERE ${searchClause}
     GROUP BY sub.user_id
     ORDER BY COUNT(*) DESC
     LIMIT 100
-  `))
+  `)
 
   return rows.rows
 })
