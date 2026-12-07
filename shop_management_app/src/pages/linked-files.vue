@@ -188,8 +188,8 @@ onUnmounted(() => {
 
     <!-- Step 1: Shop Selection -->
     <div v-if="!selectedShop" class="bg-white dark:bg-gray-900 rounded-lg border border-gray-200 dark:border-gray-700">
-      <div class="p-6 border-b border-gray-200 dark:border-gray-700">
-        <h2 class="text-lg font-semibold text-gray-900 dark:text-gray-100">Select a Shop</h2>
+      <div class="p-6 border-b border-gray-200 dark:bg-gray-800 dark:border-gray-700">
+        <h2 class="text-lg font-semibold  text-gray-900 dark:text-gray-100">Select a Shop</h2>
       </div>
       <div class="p-4">
         <div v-if="shopsLoading" class="p-12 text-center">

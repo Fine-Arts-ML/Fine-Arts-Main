@@ -311,7 +311,7 @@ function closeAccessManagement() {
   <div class="min-h-screen bg-background">
     <!-- Header -->
     <div class="border-b bg-card/50 backdrop-blur">
-      <div class="px-6 py-4">
+      <div class="px-6 py-4 dark:bg-gray-800">
         <div class="flex items-center justify-between">
           <div class="flex items-center gap-3">
             <FolderOpen class="w-6 h-6 text-primary" />
@@ -339,7 +339,7 @@ function closeAccessManagement() {
     <!-- Main Content - Split Pane Layout -->
     <div class="flex h-[calc(100vh-100px)]">
       <!-- Left Panel - Gallery List -->
-      <div class="w-80 border-r bg-card/30 p-4 overflow-y-auto">
+      <div class="w-80 border-r bg-card/30 p-4 overflow-y-auto bg-gray-50 dark:bg-gray-900">
         <div class="relative mb-4">
           <Search class="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground" />
           <Input
