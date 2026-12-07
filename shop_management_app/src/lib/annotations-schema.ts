@@ -207,6 +207,7 @@ export interface ActivityItem {
   annotationsCount?: number
   unansweredCount?: number
   annotationIds?: number[]
+  claimIds?: number[]
   latestCreatedAt: string
   createdAt: string
 }

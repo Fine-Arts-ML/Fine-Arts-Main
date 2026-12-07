@@ -185,9 +185,27 @@ async function handleReset() {
 }
 
 async function handleStatusUpdate(activity: ActivityItem, newStatus: string) {
-  // Check if the activity has claim types
-  if (activity.types.includes('claim')) {
+  // Only claim rows can have their status updated
+  if (!activity.types.includes('claim')) return
+
+  // Resolve the underlying claim id(s) for this guest+image and update each
+  // via the claim status endpoint (grants/declines license rights)
+  const claimIds = activity.claimIds || []
+  if (claimIds.length === 0) {
+    console.error('[annotations-interest] No claim id available for status update', activity)
+    return
+  }
+
+  try {
+    for (const claimId of claimIds) {
+      await $fetch(`/api/claims/${claimId}/status`, {
+        method: 'PUT',
+        body: { status: newStatus },
+      })
+    }
     await interest.fetchActivity()
+  } catch (e: any) {
+    console.error('[annotations-interest] Failed to update claim status:', e)
   }
 }
 

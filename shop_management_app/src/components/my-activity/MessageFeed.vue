@@ -49,7 +49,6 @@
             </span>
           </div>
           <div class="flex items-center gap-1 mt-0.5">
-            <GalleryVerticalEnd class="w-3 h-3 text-muted-foreground" />
             <span class="text-xs text-muted-foreground truncate">{{ thread.galleryName }}</span>
           </div>
           <p v-if="thread.latestMessage" class="text-xs text-muted-foreground mt-1 line-clamp-2">

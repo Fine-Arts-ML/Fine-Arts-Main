@@ -179,8 +179,30 @@ const { annotations, loading, fetchAnnotations, createAnnotation, error } = useA
   computed(() => props.annotationId || 0)
 )
 
+// DEBUG: log the fetched thread data to trace missing messages
+watch(annotations, (list) => {
+  console.log('[AnnotationPanel] annotations fetched:', (list || []).map((t: any) => ({
+    id: t.id,
+    messageCount: t.messageCount,
+    messages: (t.messages || []).map((m: any) => ({ id: m.id, userId: m.userId, message: m.message })),
+  })))
+}, { deep: true, immediate: true })
+
 const newMessage = ref('')
 const selectedThread = ref<any | null>(null)
+
+// DEBUG: trace selectedThread mutations (messages lost diagnosis)
+watch(selectedThread, (t) => {
+  if (!t) {
+    console.log('[AnnotationPanel] selectedThread cleared')
+    return
+  }
+  console.log('[AnnotationPanel] selectedThread set:', {
+    id: t.id,
+    messageCount: t.messageCount,
+    messages: (t.messages || []).map((m: any) => ({ id: m.id, userId: m.userId, message: m.message })),
+  })
+}, { deep: true })
 
 // Thread list sorted newest-first (most recent activity on top)
 const sortedAnnotations = computed(() => {

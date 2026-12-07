@@ -101,17 +101,52 @@ const { addMessage, editMessage, isEditable } = useAnnotations(
   computed(() => props.imageId)
 )
 
-// Exclude the initial message (thread starter) since it's rendered separately above
-const displayMessages = computed(() => props.thread.messages.slice(1))
+// Exclude the initial message (thread starter) since it's rendered separately above.
+// Identify it by content match (userId + message text) rather than blindly slicing
+// index 0: messages are ordered by createdAt, but timestamps can tie (messages sent
+// within the same second), in which case DB ordering is undefined and slice(1) may
+// drop the wrong message — appearing as "lost" messages in the thread.
+const initialMessageId = computed<number | null>(() => {
+  const list = props.thread.messages || []
+  if (list.length === 0) return null
+  const initial = props.thread.initialMessage
+  if (initial) {
+    const match = list.find(
+      (m) => m.userId === props.thread.initialUserId && m.message === initial
+    )
+    if (match) return match.id
+  }
+  // Fallback: oldest message (ties broken by id, which is monotonic)
+  return list.reduce((oldest, m) => (Number(m.id) < Number(oldest.id) ? m : oldest), list[0]).id
+})
+
+const displayMessages = computed(() => {
+  const list = props.thread.messages || []
+  const id = initialMessageId.value
+  if (id === null) return list
+  return list.filter((m) => m.id !== id)
+})
 
 const messages = ref(displayMessages.value)
 const loading = ref(false)
 const messagesContainer = ref<HTMLElement | null>(null)
 
 // Watch for prop changes to sync local messages when parent re-fetches
-watch(() => props.thread.messages, (newMessages) => {
-  messages.value = newMessages.slice(1)
+watch(() => props.thread.messages, () => {
+  messages.value = displayMessages.value
 }, { deep: true })
+
+// DEBUG: trace what the thread component receives and renders
+watch(() => props.thread, (t) => {
+  if (!t) return
+  console.log('[AnnotationThread] thread prop:', {
+    id: t.id,
+    initialMessage: t.initialMessage,
+    initialUserId: t.initialUserId,
+    allMessages: (t.messages || []).map((m: any) => ({ id: m.id, userId: m.userId, message: m.message })),
+    displayMessages: displayMessages.value.map((m: any) => ({ id: m.id, message: m.message })),
+  })
+}, { immediate: true, deep: true })
 
 // Scroll to the latest message when the thread first opens
 onMounted(() => {

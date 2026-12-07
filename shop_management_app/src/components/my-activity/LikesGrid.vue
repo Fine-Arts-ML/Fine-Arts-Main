@@ -41,7 +41,6 @@
               {{ like.fileName || 'Unknown' }}
             </p>
             <div class="flex items-center gap-1 mt-1">
-              <GalleryVerticalEnd class="w-3 h-3 text-muted-foreground flex-shrink-0" />
               <span class="text-[11px] text-muted-foreground truncate">{{ like.galleryName || '—' }}</span>
             </div>
             <p class="text-[11px] text-muted-foreground mt-0.5">{{ formatDate(like.createdAt) }}</p>

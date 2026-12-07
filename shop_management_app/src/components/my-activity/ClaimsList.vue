@@ -101,7 +101,7 @@
 </template>
 
 <script setup lang="ts">
-import { Clock, Check, X, ImageIcon } from 'lucide-vue-next'
+import { Clock, Check, X, ImageIcon, BookmarkCheck } from 'lucide-vue-next'
 import type { MyClaim } from '@/composables/useMyActivity'
 
 interface Props {

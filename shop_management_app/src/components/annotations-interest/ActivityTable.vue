@@ -73,7 +73,6 @@
             <!-- Company -->
             <td class="px-4 py-3">
               <div v-if="item.companyName" class="flex items-center gap-1">
-                <Building2 class="w-3 h-3 text-muted-foreground" />
                 <span class="text-xs text-foreground">{{ item.companyName }}</span>
               </div>
               <span v-else class="text-xs text-muted-foreground italic">Unclassified</span>
@@ -89,28 +88,6 @@
                 >
                   <Heart class="w-3 h-3 inline mr-1" />Like
                 </span>
-
-                <!-- Claim status badges — one per status -->
-                <template v-for="cs in item.claimStatuses" :key="cs">
-                  <span
-                    v-if="cs === 'pending'"
-                    class="rounded-full px-2.5 py-0.5 text-xs font-medium bg-yellow-100 text-yellow-800 dark:bg-yellow-900/30 dark:text-yellow-300 inline-flex items-center"
-                  >
-                    <Clock class="w-3 h-3 inline mr-1" />Pending
-                  </span>
-                  <span
-                    v-else-if="cs === 'claimed'"
-                    class="rounded-full px-2.5 py-0.5 text-xs font-medium bg-green-100 text-green-800 dark:bg-green-900/30 dark:text-green-300 inline-flex items-center"
-                  >
-                    <Check class="w-3 h-3 inline mr-1" />Claimed
-                  </span>
-                  <span
-                    v-else-if="cs === 'declined'"
-                    class="rounded-full px-2.5 py-0.5 text-xs font-medium bg-red-100 text-red-800 dark:bg-red-900/30 dark:text-red-300 inline-flex items-center"
-                  >
-                    <X class="w-3 h-3 inline mr-1" />Declined
-                  </span>
-                </template>
 
                 <!-- Annotation badge -->
                 <span
@@ -130,13 +107,17 @@
               </div>
             </td>
 
-            <!-- Status dropdown — only when claims exist without annotations -->
+            <!-- Claim status control — shown whenever the guest has a claim,
+                 regardless of other activity types (likes/annotations on the same image).
+                 The control carries the status coloring (previously on the TYPE column bubbles). -->
             <td class="px-4 py-3">
-              <div v-if="item.types.includes('claim') && !item.types.includes('annotation')">
+              <div v-if="item.types.includes('claim') && item.claimStatuses.length > 0">
                 <select
                   :value="item.claimStatuses[0]"
                   @change="handleStatusChange(item, $event)"
-                  class="text-xs rounded-full px-2.5 py-0.5 font-medium border border-border bg-background"
+                  title="Set claim status (grant or decline license rights)"
+                  class="text-xs font-medium rounded-full px-2.5 py-0.5 border cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                  :class="statusSelectClasses[item.claimStatuses[0]] || 'border-border bg-background text-foreground'"
                 >
                   <option value="pending">Pending</option>
                   <option value="claimed">Claimed</option>
@@ -181,7 +162,7 @@
 
 <script setup lang="ts">
 import {
-  Heart, Clock, Check, X, MessageSquare, ImageIcon, Loader2, Building2,
+  Heart, MessageSquare, ImageIcon, Loader2, Building2,
 } from 'lucide-vue-next'
 import type { ActivityItem } from '@/lib/annotations-schema'
 
@@ -198,6 +179,14 @@ const emit = defineEmits<{
   reply: [activity: ActivityItem]
   updateStatus: [activity: ActivityItem, newStatus: string]
 }>()
+
+// Status color mapping for the STATUS column select (transferred from the
+// former TYPE column claim bubbles) — follows DESIGN_PLAN §5.5 badge colors
+const statusSelectClasses: Record<string, string> = {
+  pending: 'bg-yellow-100 text-yellow-800 border-yellow-500 dark:bg-yellow-900/30 dark:text-yellow-300',
+  claimed: 'bg-green-100 text-green-800 border-green-500 dark:bg-green-900/30 dark:text-green-300',
+  declined: 'bg-red-100 text-red-800 border-red-500 dark:bg-red-900/30 dark:text-red-300',
+}
 
 function getInitial(name: string): string {
   return (name || '?').charAt(0).toUpperCase()

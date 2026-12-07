@@ -33,9 +33,9 @@ export default defineEventHandler(async (event) => {
     LEFT JOIN oc_filecache fc ON l.file_id = fc.fileid WHERE ${w} ORDER BY l.created_at DESC LIMIT 500
   `))
 
-  // Fetch claims
+  // Fetch claims (include claim id so the admin can resolve claim status)
   const claimsRaw = await db.execute(sql.raw(`
-    SELECT c.id, c.gallery_id, c.file_id, c.user_id, g.name AS gallery,
+    SELECT c.id AS claim_id, c.gallery_id, c.file_id, c.user_id, g.name AS gallery,
            fc.name AS filename, '/api/files/preview-proxy/' || c.file_id || '?x=64&y=64' AS thumb,
            la.nextcloud_uid, la.nextcloud_uid AS display, c.status, c.created_at
     FROM bre_claims c JOIN bre_galleries g ON c.gallery_id = g.id
@@ -93,6 +93,7 @@ export default defineEventHandler(async (event) => {
     companyName: companyByUser.get(Number(r.user_id)) || null,
     types, claimStatuses, status: null, annotationsCount: 0, unansweredCount: 0,
     annotationIds: [] as number[],
+    claimIds: [] as number[],
     latestCreatedAt: r.created_at, createdAt: r.created_at
   })
 
@@ -109,6 +110,8 @@ export default defineEventHandler(async (event) => {
     const e = byKey.get(k)
     if (!e.types.includes('claim')) e.types.push('claim')
     if (r.status && !e.claimStatuses.includes(r.status)) e.claimStatuses.push(r.status)
+    // Collect claim ids so the admin dashboard can resolve claim status
+    if (r.claim_id) e.claimIds.push(Number(r.claim_id))
   }
   // Merge annotations into the same group (create row if no like/claim exists)
   for (const r of annotRaw.rows) {

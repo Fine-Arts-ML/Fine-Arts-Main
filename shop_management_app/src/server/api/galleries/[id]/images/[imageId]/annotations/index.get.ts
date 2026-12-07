@@ -122,6 +122,9 @@ export default defineEventHandler(async (event) => {
         (!lastRead || new Date(m.createdAt) > new Date(lastRead))
       )
 
+      console.log(`[annotations GET] thread ${thread.id}: ${messages.length} messages:`,
+        messages.map(m => ({ id: m.id, userId: m.userId, message: m.message })))
+
       threads.push({
         id: thread.id,
         galleryId: thread.galleryId,

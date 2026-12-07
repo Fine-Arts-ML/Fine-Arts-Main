@@ -117,6 +117,7 @@ export function useAnnotationsInterest(): UseAnnotationsInterestReturn {
         companyName: row.companyName || null,
         annotationsCount: Number(row.annotationsCount || 0),
         unansweredCount: Number(row.unansweredCount || 0),
+        claimIds: (row.claimIds || []) as number[],
         latestCreatedAt: row.latestCreatedAt || row.createdAt || new Date().toISOString(),
         createdAt: row.latestCreatedAt || row.createdAt || new Date().toISOString(),
       }))
