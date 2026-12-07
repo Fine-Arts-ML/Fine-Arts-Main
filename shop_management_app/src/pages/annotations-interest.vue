@@ -47,13 +47,17 @@
       @update-status="handleStatusUpdate"
     />
 
-    <!-- Reply Modal -->
-    <AnnotationReplyModal
-      :open="showReplyModal"
-      :annotation="selectedAnnotation"
-      @close="showReplyModal = false"
-      @send="handleReply"
-    />
+    <!-- Reply Modal (reuses the shared AnnotationPanel for a single codebase) -->
+    <div v-if="showReplyModal && selectedAnnotation" class="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50">
+      <div class="bg-card border border-border rounded-lg shadow-xl max-w-2xl w-full max-h-[80vh] flex flex-col overflow-hidden">
+        <AnnotationPanel
+          :annotation-id="selectedAnnotation.id"
+          :file-name="selectedAnnotation.fileName"
+          :is-open="true"
+          @close="showReplyModal = false"
+        />
+      </div>
+    </div>
 
     <!-- Error toast -->
     <div
@@ -67,7 +71,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, onMounted, watch } from 'vue'
+import { ref, computed, onMounted, onUnmounted, watch } from 'vue'
 import { RefreshCw } from 'lucide-vue-next'
 import { useAnnotationsInterest } from '@/composables/useAnnotationsInterest'
 import type { ActivityItem } from '@/lib/annotations-schema'
@@ -75,7 +79,8 @@ import { useRoute, useRouter } from 'vue-router'
 import StatsCards from '@/components/annotations-interest/StatsCards.vue'
 import FilterBar from '@/components/annotations-interest/FilterBar.vue'
 import ActivityTable from '@/components/annotations-interest/ActivityTable.vue'
-import AnnotationReplyModal from '@/components/annotations-interest/AnnotationReplyModal.vue'
+import AnnotationPanel from '@/components/gallery/AnnotationPanel.vue'
+import { useDashboardEvents } from '@/composables/useDashboardEvents'
 
 definePageMeta({ middleware: 'admin' })
 
@@ -84,6 +89,32 @@ const router = useRouter()
 
 const interest = useAnnotationsInterest()
 const loading = computed(() => interest.loading.value)
+
+// Dashboard SSE: update ONLY the unread counter of the affected row on new
+// messages — no full list refetch, so the list doesn't jump around under load.
+const { connect: connectDashboard, disconnect: disconnectDashboard } = useDashboardEvents((event) => {
+  // The server sends the AUTHORITATIVE unread count for this viewer (computed
+  // from bre_annotation_reads). We SET the counter to this value — no increment/
+  // decrement heuristics, so multiple admins/users each see their correct count.
+  const list = interest.activity.value
+  const row = list.find(
+    (a: any) =>
+      a.galleryId === event.galleryId &&
+      Number(a.fileId) === Number(event.fileId) &&
+      a.userId === event.threadUserId
+  )
+  if (row) {
+    row.unansweredCount = event.unreadCount
+  }
+})
+
+onMounted(() => {
+  connectDashboard()
+})
+
+onUnmounted(() => {
+  disconnectDashboard()
+})
 
 // Create local computed refs so Vue templates receive the unwrapped values
 const activity = computed(() => interest.activity.value)
@@ -153,14 +184,6 @@ const selectedAnnotation = ref<ActivityItem | null>(null)
 function openReplyModal(activity: ActivityItem) {
   selectedAnnotation.value = activity
   showReplyModal.value = true
-}
-
-async function handleReply(message: string, _annotationId: number, onDone: () => void) {
-  if (selectedAnnotation.value) {
-    await interest.replyToAnnotation(selectedAnnotation.value.id, message)
-    await interest.fetchActivity()
-  }
-  onDone()
 }
 
 async function handleReset() {

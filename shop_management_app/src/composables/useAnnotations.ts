@@ -14,25 +14,61 @@ export interface UseAnnotationsReturn {
   getTimeRemaining: (item: { createdAt: string }) => string
 }
 
-export function useAnnotations(galleryId: Ref<number>, imageId: Ref<number>): UseAnnotationsReturn {
+export function useAnnotations(galleryId: Ref<number>, imageId: Ref<number>, bootstrapAnnotationId?: Ref<number> | number): UseAnnotationsReturn {
   const annotations = ref<AnnotationThread[]>([])
   const loading = ref(false)
   const error = ref<string | null>(null)
 
   const EDIT_WINDOW_HOURS = 12
 
+  // Resolve the bootstrap annotation ID (for admin modal usage where we start from an annotation ID)
+  function getBootstrapId(): number {
+    if (!bootstrapAnnotationId) return 0
+    return typeof bootstrapAnnotationId === 'number' ? bootstrapAnnotationId : bootstrapAnnotationId.value
+  }
+
   async function fetchAnnotations(): Promise<AnnotationThread[]> {
-    if (!imageId.value) return []
+    // If we have gallery+image context, use the standard gallery endpoint
+    if (imageId.value) {
+      loading.value = true
+      error.value = null
+
+      try {
+        const result = await $fetch<AnnotationThread[]>(
+          `/api/galleries/${galleryId.value}/images/${imageId.value}/annotations`
+        )
+        annotations.value = result
+        return result
+      } catch (err: any) {
+        error.value = err.statusMessage || 'Failed to fetch annotations'
+        return []
+      } finally {
+        loading.value = false
+      }
+    }
+
+    // Fallback: bootstrap from an annotation ID (admin modal flow)
+    const bootstrapId = getBootstrapId()
+    if (!bootstrapId) return []
 
     loading.value = true
     error.value = null
 
     try {
+      // Fetch the single thread to learn its galleryId/fileId AND its starting user
+      const thread = await $fetch<any>(`/api/annotations/${bootstrapId}`)
+      // Now fetch all threads for that gallery+image
       const result = await $fetch<AnnotationThread[]>(
-        `/api/galleries/${galleryId.value}/images/${imageId.value}/annotations`
+        `/api/galleries/${thread.galleryId}/images/${Number(thread.fileId)}/annotations`
       )
-      annotations.value = result
-      return result
+      // Filter to only threads started by the SAME user as the bootstrap thread.
+      // The admin dashboard groups by guest, so a reply action for one guest must
+      // not show threads from other guests on the same image.
+      const filtered = thread.initialUserId
+        ? result.filter((t: any) => t.initialUserId === thread.initialUserId)
+        : result
+      annotations.value = filtered
+      return filtered
     } catch (err: any) {
       error.value = err.statusMessage || 'Failed to fetch annotations'
       return []

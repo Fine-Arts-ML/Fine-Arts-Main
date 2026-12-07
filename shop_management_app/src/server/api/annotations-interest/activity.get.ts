@@ -1,5 +1,6 @@
-// Get unified activity feed — ultra simple
-// Three tiny queries, merge in JavaScript
+// Get unified activity feed — grouped by guest + image + gallery
+// Likes, claims, and annotations from the same user on the same image are
+// merged into a single row with aggregated types, claim statuses, and annotation counts.
 // Company-scoped: guests only see their company's activity
 import { db } from '~/lib/db'
 import { sql } from 'drizzle-orm'
@@ -42,11 +43,22 @@ export default defineEventHandler(async (event) => {
     LEFT JOIN oc_filecache fc ON c.file_id = fc.fileid WHERE ${w} ORDER BY c.created_at DESC LIMIT 500
   `))
 
-  // Fetch annotations
+  // Fetch annotations with per-thread message counts and read-state-based unanswered counts.
+  // "Unanswered" = messages from OTHER users posted AFTER the viewer's last read of the thread
+  // (same logic as the per-user hasUnanswered in the gallery annotations endpoint).
+  const viewerId = user.id
   const annotRaw = await db.execute(sql.raw(`
     SELECT a.id, a.gallery_id, a.file_id, a.user_id, g.name AS gallery,
            fc.name AS filename, '/api/files/preview-proxy/' || a.file_id || '?x=64&y=64' AS thumb,
-           la.nextcloud_uid, la.nextcloud_uid AS display, a.created_at
+           la.nextcloud_uid, la.nextcloud_uid AS display, a.created_at,
+           (SELECT COUNT(*) FROM bre_annotation_messages m WHERE m.annotation_id = a.id) AS msg_count,
+           (SELECT COUNT(*) FROM bre_annotation_messages m
+              WHERE m.annotation_id = a.id
+                AND m.user_id <> ${viewerId}
+                AND m.created_at > COALESCE(
+                  (SELECT r.last_read_at FROM bre_annotation_reads r
+                     WHERE r.annotation_id = a.id AND r.user_id = ${viewerId}),
+                  '1970-01-01'::timestamp)) AS unread_count
     FROM bre_annotations a JOIN bre_galleries g ON a.gallery_id = g.id
     JOIN bre_user_accounts la ON a.user_id = la.id
     LEFT JOIN oc_filecache fc ON a.file_id = fc.fileid WHERE ${w} ORDER BY a.created_at DESC LIMIT 500
@@ -58,27 +70,41 @@ export default defineEventHandler(async (event) => {
     galleryName: r.gallery, fileName: r.filename || '', previewUrl: r.thumb,
     userName: r.nextcloud_uid, displayName: r.display,
     types, claimStatuses, status: null, annotationsCount: 0, unansweredCount: 0,
+    annotationIds: [] as number[],
     latestCreatedAt: r.created_at, createdAt: r.created_at
   })
 
-  // Merge likes + claims by key
-  const byKey = new Map()
+  // Merge likes + claims + annotations by key (gallery_id-file_id-user_id)
+  const byKey = new Map<string, any>()
+
   for (const r of likesRaw.rows) {
     const k = `${r.gallery_id}-${r.file_id}-${r.user_id}`
     if (!byKey.has(k)) byKey.set(k, toRow(r, ['like'], []))
   }
   for (const r of claimsRaw.rows) {
     const k = `${r.gallery_id}-${r.file_id}-${r.user_id}`
-    if (!byKey.has(k)) byKey.set(k, toRow(r, ['claim'], [r.status]))
-    else {
-      const e = byKey.get(k)
-      if (!e.types.includes('claim')) e.types.push('claim')
-      if (r.status && !e.claimStatuses.includes(r.status)) e.claimStatuses.push(r.status)
+    if (!byKey.has(k)) byKey.set(k, toRow(r, ['claim'], []))
+    const e = byKey.get(k)
+    if (!e.types.includes('claim')) e.types.push('claim')
+    if (r.status && !e.claimStatuses.includes(r.status)) e.claimStatuses.push(r.status)
+  }
+  // Merge annotations into the same group (create row if no like/claim exists)
+  for (const r of annotRaw.rows) {
+    const k = `${r.gallery_id}-${r.file_id}-${r.user_id}`
+    if (!byKey.has(k)) byKey.set(k, toRow(r, [], []))
+    const e = byKey.get(k)
+    if (!e.types.includes('annotation')) e.types.push('annotation')
+    e.annotationsCount += 1
+    e.annotationIds.push(Number(r.id))
+    e.unansweredCount += Number(r.unread_count) || 0
+    // Keep the row id pointing at the most recent annotation for the Reply action
+    if (new Date(r.created_at) > new Date(e.latestCreatedAt)) {
+      e.latestCreatedAt = r.created_at
+      e.id = r.id
     }
   }
 
-  // Add annotations as separate rows
-  let rows = [...byKey.values(), ...annotRaw.rows.map(r => toRow(r, ['annotation'], []))]
+  let rows = [...byKey.values()]
 
   // Filter
   if (typeFilter !== 'all') rows = rows.filter(r => r.types.includes(typeFilter))
@@ -87,14 +113,10 @@ export default defineEventHandler(async (event) => {
   // Apply hasAnnotations filter
   if (hasAnnotationsParam !== undefined && hasAnnotationsParam !== null) {
     const hasAnnotations = hasAnnotationsParam === 'true' || hasAnnotationsParam === true
-    // Collect unique (gallery_id, file_id) pairs that have annotations
-    const annotationKeys = new Set(annotRaw.rows.map(r => `${r.gallery_id}-${r.file_id}`))
     if (hasAnnotations) {
-      // Only show entries that have annotations
-      rows = rows.filter(r => annotationKeys.has(`${r.galleryId}-${r.fileId}`))
+      rows = rows.filter(r => r.annotationsCount > 0)
     } else {
-      // Only show entries that do NOT have annotations
-      rows = rows.filter(r => !annotationKeys.has(`${r.galleryId}-${r.fileId}`))
+      rows = rows.filter(r => r.annotationsCount === 0)
     }
   }
 

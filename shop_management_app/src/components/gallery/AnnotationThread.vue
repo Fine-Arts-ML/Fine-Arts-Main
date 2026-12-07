@@ -1,36 +1,38 @@
 <!-- AnnotationThread.vue - Individual annotation thread with messages -->
 <template>
-  <div class="annotation-thread">
-    <div class="thread-header">
-      <h4 class="thread-title">{{ thread.initialMessage.substring(0, 50) }}{{ thread.initialMessage.length > 50 ? '...' : '' }}</h4>
-      <div class="thread-meta">
-        <span class="thread-info">{{ thread.messageCount }} messages</span>
-        <span v-if="thread.hasUnanswered" class="unread-badge">unread</span>
+  <div class="annotation-thread flex flex-col h-full">
+    <!-- Thread header -->
+    <div class="px-4 py-3 border-b border-border bg-muted">
+      <h4 class="text-sm font-semibold text-foreground truncate">
+        {{ thread.initialMessage.substring(0, 50) }}{{ thread.initialMessage.length > 50 ? '...' : '' }}
+      </h4>
+      <div class="flex items-center gap-2 mt-1">
+        <span class="text-xs text-muted-foreground">{{ thread.messageCount }} messages</span>
+        <span v-if="thread.hasUnanswered" class="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-medium bg-primary/10 text-primary">
+          unread
+        </span>
       </div>
     </div>
     
-    <div class="messages-container" ref="messagesContainer">
-      <div v-if="loading" class="loading-state">Loading messages...</div>
+    <!-- Messages container -->
+    <div class="flex-1 overflow-y-auto p-3 flex flex-col gap-3" ref="messagesContainer">
+      <div v-if="loading" class="text-center py-8 text-muted-foreground">Loading messages...</div>
       <template v-else>
-        <!-- Initial message creates the thread -->
-        <div class="message-bubble is-owner" :class="{ 'is-initial': true }">
-          <div class="message-header">
-            <div class="user-info">
-              <div class="user-avatar">{{ thread.initialDisplayName?.charAt(0).toUpperCase() || thread.initialUserName?.charAt(0).toUpperCase() || '?' }}</div>
-              <div class="user-details">
-                <span class="user-name">{{ thread.initialDisplayName || thread.initialUserName }}</span>
-                <span class="user-role">thread starter</span>
-              </div>
+        <!-- Initial message (thread starter) -->
+        <div class="flex flex-col self-start max-w-[85%]">
+          <div class="flex items-center gap-2 mb-1">
+            <div class="w-7 h-7 rounded-full bg-primary/20 text-primary flex items-center justify-center text-xs font-semibold flex-shrink-0">
+              {{ thread.initialDisplayName?.charAt(0).toUpperCase() || thread.initialUserName?.charAt(0).toUpperCase() || '?' }}
             </div>
-            <span class="message-time">{{ formatTime(thread.createdAt) }}</span>
+            <span class="text-xs font-medium text-foreground">{{ thread.initialDisplayName || thread.initialUserName }}</span>
+            <span class="text-[10px] text-muted-foreground uppercase">thread starter</span>
           </div>
-          <div class="message-content">
-            <p class="message-text">{{ thread.initialMessage }}</p>
-            <span v-if="thread.isEdited" class="edited-badge">edited</span>
+          <div class="ml-9 rounded-lg px-3 py-2 bg-muted">
+            <p class="text-sm text-foreground m-0">{{ thread.initialMessage }}</p>
           </div>
         </div>
 
-        <!-- Thread messages -->
+        <!-- Thread messages via MessageBubble -->
         <MessageBubble
           v-for="msg in messages"
           :key="msg.id"
@@ -59,7 +61,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, nextTick, watch } from 'vue'
+import { ref, computed, nextTick, watch, onMounted } from 'vue'
 import MessageBubble from './MessageBubble.vue'
 import MessageInput from './MessageInput.vue'
 import { useAnnotations } from '@/composables/useAnnotations'
@@ -99,9 +101,26 @@ const { addMessage, editMessage, isEditable } = useAnnotations(
   computed(() => props.imageId)
 )
 
-const messages = ref(props.thread.messages)
+// Exclude the initial message (thread starter) since it's rendered separately above
+const displayMessages = computed(() => props.thread.messages.slice(1))
+
+const messages = ref(displayMessages.value)
 const loading = ref(false)
 const messagesContainer = ref<HTMLElement | null>(null)
+
+// Watch for prop changes to sync local messages when parent re-fetches
+watch(() => props.thread.messages, (newMessages) => {
+  messages.value = newMessages.slice(1)
+}, { deep: true })
+
+// Scroll to the latest message when the thread first opens
+onMounted(() => {
+  nextTick(() => {
+    if (messagesContainer.value) {
+      messagesContainer.value.scrollTop = messagesContainer.value.scrollHeight
+    }
+  })
+})
 
 // Auto-scroll to bottom when messages change
 watch(messages, () => {
@@ -111,10 +130,6 @@ watch(messages, () => {
     }
   })
 }, { deep: true })
-
-function formatTime(dateStr: string): string {
-  return new Date(dateStr).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
-}
 
 function canEditMessage(msg: any): boolean {
   return isEditable({ createdAt: msg.createdAt })
@@ -159,74 +174,3 @@ async function handleDeleteMessage(messageId: number) {
   console.log('Delete message:', messageId)
 }
 </script>
-
-<style scoped>
-.annotation-thread {
-  display: flex;
-  flex-direction: column;
-  height: 100%;
-}
-
-.thread-header {
-  padding: 12px;
-  border-bottom: 1px solid var(--border-color, #eee);
-  background: var(--bg-header, #f8f9fa);
-}
-
-.thread-title {
-  margin: 0 0 4px;
-  font-size: 14px;
-  font-weight: 600;
-  color: var(--text-color, #333);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.thread-meta {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
-.thread-info {
-  font-size: 12px;
-  color: var(--text-muted, #888);
-}
-
-.unread-badge {
-  font-size: 10px;
-  padding: 2px 6px;
-  background: var(--color-primary, #4a90d9);
-  color: white;
-  border-radius: 10px;
-  font-weight: 500;
-}
-
-.messages-container {
-  flex: 1;
-  overflow-y: auto;
-  padding: 12px;
-  display: flex;
-  flex-direction: column;
-}
-
-.loading-state {
-  text-align: center;
-  color: var(--text-muted, #888);
-  padding: 20px;
-}
-
-.message-bubble.is-initial {
-  background: var(--bg-initial, #e8f4fd);
-  border-radius: 12px;
-  padding: 12px;
-  margin-bottom: 16px;
-}
-
-.edited-badge {
-  font-size: 10px;
-  color: var(--text-muted, #888);
-  font-style: italic;
-}
-</style>

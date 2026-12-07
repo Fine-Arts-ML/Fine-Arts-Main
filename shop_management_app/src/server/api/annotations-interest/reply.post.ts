@@ -3,6 +3,8 @@ import { db } from '~/lib/db'
 import { annotationMessages, annotations } from '~/lib/annotations-schema'
 import { userAccounts } from '~/lib/auth-schema'
 import { galleries } from '~/lib/gallery-schema'
+import { broadcastToAnnotation, broadcastToGallery } from '~/server/utils/eventBus'
+import { notifyDashboardOfThreadChange } from '~/server/utils/dashboardNotifier'
 import { eq, and } from 'drizzle-orm'
 
 export default defineEventHandler(async (event) => {
@@ -76,11 +78,33 @@ export default defineEventHandler(async (event) => {
     .where(eq(userAccounts.id, user.id))
     .limit(1)
 
-  return {
-    ...newMessage[0],
+  const messageData = {
+    ...newMessage,
     userName: userInfo[0]?.userName || '',
     displayName: userInfo[0]?.displayName || '',
     isEdited: false,
     editedAt: null,
   }
+
+  // Broadcast to all connected clients viewing this annotation (SSE)
+  broadcastToAnnotation(annotationId, {
+    type: 'new_message',
+    message: messageData,
+  })
+
+  // Also broadcast to gallery-level channel (for thread list badge updates)
+  broadcastToGallery(annotation.galleryId, Number(annotation.fileId), {
+    type: 'new_message',
+    annotationId,
+    message: messageData,
+  })
+
+  // Notify connected dashboard users (per-viewer, gallery-access-aware) so their
+  // unread counters update without a full list refetch
+  await notifyDashboardOfThreadChange(
+    { id: annotationId, galleryId: annotation.galleryId, fileId: annotation.fileId, userId: annotation.userId },
+    'unread_delta'
+  )
+
+  return messageData
 })

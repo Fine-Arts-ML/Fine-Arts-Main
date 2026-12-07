@@ -2,7 +2,7 @@
 // This file defines the database schema for likes, claims, annotations, and annotation messages
 // Tables: bre_likes, bre_claims, bre_annotations, bre_annotation_messages
 
-import { pgTable, serial, varchar, text, integer, boolean, timestamp, bigint } from 'drizzle-orm/pg-core'
+import { pgTable, serial, varchar, text, integer, boolean, timestamp, bigint, primaryKey } from 'drizzle-orm/pg-core'
 import { userAccounts, companies } from './auth-schema'
 import { galleries } from './gallery-schema'
 import { ocFilecache } from './nextcloud-schema'
@@ -80,6 +80,20 @@ export const annotationMessages = pgTable('bre_annotation_messages', {
   createdAt: timestamp('created_at').notNull().defaultNow(),
   updatedAt: timestamp('updated_at').notNull().defaultNow(),
 })
+
+// --- Annotation Reads Table (migration 009) ---
+// Tracks per-user read state for annotation threads (for unread badges)
+export const annotationReads = pgTable('bre_annotation_reads', {
+  annotationId: integer('annotation_id')
+    .notNull()
+    .references(() => annotations.id, { onDelete: 'cascade' }),
+  userId: integer('user_id')
+    .notNull()
+    .references(() => userAccounts.id),
+  lastReadAt: timestamp('last_read_at').notNull().defaultNow(),
+}, (table) => ({
+  pk: primaryKey({ columns: [table.annotationId, table.userId] }),
+}))
 
 // ============================================================
 // Type Definitions
@@ -191,6 +205,7 @@ export interface ActivityItem {
   displayName: string
   annotationsCount?: number
   unansweredCount?: number
+  annotationIds?: number[]
   latestCreatedAt: string
   createdAt: string
 }

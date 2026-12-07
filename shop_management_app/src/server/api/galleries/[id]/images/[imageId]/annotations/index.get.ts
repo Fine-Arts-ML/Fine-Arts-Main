@@ -1,9 +1,11 @@
 // Get annotation threads for a gallery image
 // Company-scoped: guests only see threads from their assigned companies
+// Per-user unread state: hasUnanswered is based on the user's last read timestamp
 import { db } from '~/lib/db'
-import { annotations, annotationMessages } from '~/lib/annotations-schema'
-import { userAccounts } from '~/lib/auth-schema'
-import { eq, and, asc, or, isNull, inArray } from 'drizzle-orm'
+import { annotations, annotationMessages, annotationReads } from '~/lib/annotations-schema'
+import { userAccounts, userCompanies } from '~/lib/auth-schema'
+import { galleryAccess } from '~/lib/gallery-schema'
+import { eq, and, asc, or, isNull, inArray, sql } from 'drizzle-orm'
 
 export default defineEventHandler(async (event) => {
   try {
@@ -35,7 +37,6 @@ export default defineEventHandler(async (event) => {
 
     if (user.role === 'guest') {
       // For guests, fetch their company IDs and filter
-      const { userCompanies } = await import('~/lib/auth-schema')
       const companyRows = await db
         .select({ companyId: userCompanies.companyId })
         .from(userCompanies)
@@ -75,6 +76,22 @@ export default defineEventHandler(async (event) => {
       .where(and(...threadWhereConditions))
       .orderBy(asc(annotations.createdAt))
 
+    // Fetch the current user's read state for all threads in one query
+    const threadIds = threadResults.map(t => t.id)
+    const readRows = threadIds.length > 0
+      ? await db
+          .select({
+            annotationId: annotationReads.annotationId,
+            lastReadAt: annotationReads.lastReadAt,
+          })
+          .from(annotationReads)
+          .where(and(
+            eq(annotationReads.userId, user.id),
+            inArray(annotationReads.annotationId, threadIds)
+          ))
+      : []
+    const readMap = new Map<number, Date>(readRows.map(r => [r.annotationId, r.lastReadAt]))
+
     // Build thread objects with messages
     const threads: any[] = []
 
@@ -98,8 +115,12 @@ export default defineEventHandler(async (event) => {
         .where(eq(annotationMessages.annotationId, thread.id))
         .orderBy(asc(annotationMessages.createdAt))
 
-      // Calculate if there are unanswered messages
-      const hasUnanswered = messages.some(m => m.userId !== thread.userId)
+      // Per-user unread: messages from OTHER users posted AFTER this user's last read
+      const lastRead = readMap.get(thread.id)
+      const hasUnanswered = messages.some(m =>
+        m.userId !== thread.userId &&
+        (!lastRead || new Date(m.createdAt) > new Date(lastRead))
+      )
 
       threads.push({
         id: thread.id,
@@ -134,6 +155,21 @@ async function checkGalleryAccess(event: any, galleryId: number, user: any): Pro
   if (user.role === 'admin' || user.role === 'user') {
     return true
   }
+  // For guests, check both allowedGalleryIds AND bre_gallery_access table
   const allowedIds = user.allowedGalleryIds || []
-  return allowedIds.includes(galleryId)
+  if (allowedIds.includes(galleryId)) {
+    return true
+  }
+  // Check gallery access table for guest user
+  const accessRows = await db
+    .select()
+    .from(galleryAccess)
+    .where(
+      and(
+        eq(galleryAccess.galleryId, galleryId),
+        eq(galleryAccess.guestUserId, user.id)
+      )
+    )
+    .limit(1)
+  return accessRows.length > 0
 }

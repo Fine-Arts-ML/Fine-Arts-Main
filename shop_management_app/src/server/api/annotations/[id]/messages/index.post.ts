@@ -2,7 +2,10 @@
 import { db } from '~/lib/db'
 import { annotations, annotationMessages } from '~/lib/annotations-schema'
 import { userAccounts } from '~/lib/auth-schema'
-import { eq } from 'drizzle-orm'
+import { galleryAccess } from '~/lib/gallery-schema'
+import { broadcastToAnnotation, broadcastToGallery } from '~/server/utils/eventBus'
+import { notifyDashboardOfThreadChange } from '~/server/utils/dashboardNotifier'
+import { eq, and } from 'drizzle-orm'
 
 export default defineEventHandler(async (event) => {
   try {
@@ -37,15 +40,10 @@ export default defineEventHandler(async (event) => {
 
     const annotation = annotationResult[0]
     
-    // DIAGNOSTIC LOG: Log user and annotation context for debugging
-    console.log('[add-message] DIAGNOSTIC user:', { id: user.id, role: user.role, allowedGalleryIds: user.allowedGalleryIds })
-    console.log('[add-message] DIAGNOSTIC annotation:', { id: annotation.id, galleryId: annotation.galleryId, companyId: annotation.companyId, userId: annotation.userId })
-    
     // Check user has access to this gallery
     const hasAccess = await checkGalleryAccess(event, annotation.galleryId, user)
-    console.log('[add-message] DIAGNOSTIC hasAccess:', hasAccess)
     if (!hasAccess) {
-    throw createError({ statusCode: 403, statusMessage: 'You do not have access to this annotation' })
+      throw createError({ statusCode: 403, statusMessage: 'You do not have access to this annotation' })
     }
 
     // Insert new message
@@ -74,13 +72,35 @@ export default defineEventHandler(async (event) => {
       .where(eq(userAccounts.id, user.id))
       .limit(1)
 
-    return {
+    const messageData = {
       ...newMessage[0],
       userName: userInfo[0]?.userName || '',
       displayName: userInfo[0]?.displayName || '',
       isEdited: false,
       editedAt: null,
     }
+
+    // Broadcast to all connected clients viewing this annotation (thread-level)
+    broadcastToAnnotation(annotationId, {
+      type: 'new_message',
+      message: messageData,
+    })
+
+    // Also broadcast to gallery-level channel (for thread list badge updates)
+    broadcastToGallery(annotation.galleryId, Number(annotation.fileId), {
+      type: 'new_message',
+      annotationId,
+      message: messageData,
+    })
+
+    // Notify connected dashboard users (per-viewer, gallery-access-aware) so their
+    // unread counters update without a full list refetch
+    await notifyDashboardOfThreadChange(
+      { id: annotationId, galleryId: annotation.galleryId, fileId: annotation.fileId, userId: annotation.userId },
+      'unread_delta'
+    )
+
+    return messageData
   } catch (error: any) {
     if (error.statusCode) throw error
     throw createError({ statusCode: 500, statusMessage: error.message || 'Failed to add message' })
@@ -89,13 +109,24 @@ export default defineEventHandler(async (event) => {
 
 // Helper to check gallery access
 async function checkGalleryAccess(event: any, galleryId: number, user: any): Promise<boolean> {
-	if (user.role === 'admin' || user.role === 'user') {
-		return true
-	}
-	// DIAGNOSTIC: Log the gallery access check for guests
-	console.log('[checkGalleryAccess] guest user:', { userId: user.id, galleryId, allowedGalleryIds: user.allowedGalleryIds })
-	const allowedIds = user.allowedGalleryIds || []
-	const result = allowedIds.includes(galleryId)
-	console.log('[checkGalleryAccess] result via allowedGalleryIds:', result)
-	return result
+  if (user.role === 'admin' || user.role === 'user') {
+    return true
+  }
+  // For guests, check both allowedGalleryIds AND bre_gallery_access table
+  const allowedIds = user.allowedGalleryIds || []
+  if (allowedIds.includes(galleryId)) {
+    return true
+  }
+  // Check gallery access table for guest user
+  const accessRows = await db
+    .select()
+    .from(galleryAccess)
+    .where(
+      and(
+        eq(galleryAccess.galleryId, galleryId),
+        eq(galleryAccess.guestUserId, user.id)
+      )
+    )
+    .limit(1)
+  return accessRows.length > 0
 }

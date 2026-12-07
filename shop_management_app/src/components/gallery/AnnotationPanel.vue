@@ -4,14 +4,27 @@
     <div class="w-[400px] max-w-full h-full flex flex-col bg-white dark:bg-gray-900 shadow-xl">
       <!-- Header -->
       <div class="flex items-center justify-between p-4 border-b border-gray-200 dark:border-gray-700 bg-gray-50 dark:bg-gray-800">
-        <h3 class="flex items-center gap-2 text-lg font-semibold text-gray-900 dark:text-gray-100">
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-            <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>
-          </svg>
-          Annotations
-        </h3>
         <div class="flex items-center gap-2">
-          <span class="text-xs text-gray-500 dark:text-gray-400 max-w-[200px] overflow-hidden text-ellipsis whitespace-nowrap">{{ fileName }}</span>
+          <!-- Back button when viewing a thread -->
+          <button
+            v-if="selectedThread"
+            @click="selectedThread = null"
+            class="p-1 rounded-md hover:bg-gray-100 dark:hover:bg-gray-700 text-gray-500 dark:text-gray-400 transition-colors"
+          >
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <line x1="19" y1="12" x2="5" y2="12"/>
+              <polyline points="12 19 5 12 12 5"/>
+            </svg>
+          </button>
+          <h3 class="flex items-center gap-2 text-lg font-semibold text-gray-900 dark:text-gray-100">
+            <svg v-if="!selectedThread" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>
+            </svg>
+            {{ selectedThread ? 'Thread' : 'Annotations' }}
+          </h3>
+        </div>
+        <div class="flex items-center gap-2">
+          <span v-if="!selectedThread" class="text-xs text-gray-500 dark:text-gray-400 max-w-[200px] overflow-hidden text-ellipsis whitespace-nowrap">{{ fileName }}</span>
           <button class="p-1 rounded-md hover:bg-gray-100 dark:hover:bg-gray-700 text-gray-500 dark:text-gray-400 transition-colors" @click="$emit('close')">
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
               <line x1="18" y1="6" x2="6" y2="18"/>
@@ -33,9 +46,6 @@
             :isActive="true"
           />
         </div>
-        <span v-if="showGlobalNotice" class="text-xs text-gray-500 dark:text-gray-400 italic">
-          + Global threads
-        </span>
       </div>
 
       <!-- No-company warning for guests -->
@@ -63,33 +73,77 @@
           </p>
         </div>
 
-        <!-- Empty state -->
-        <div v-else-if="!annotations.length" class="text-center p-10 text-gray-500 dark:text-gray-400">
-          <p class="mb-4">No annotations yet for this image.</p>
-          <form v-if="!isGuest || userCompanies.length > 0" @submit.prevent="handleCreateAnnotation" class="flex flex-col gap-2">
-            <textarea
-              v-model="newMessage"
-              class="w-full rounded-lg p-3 border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-800 text-gray-900 dark:text-gray-100 font-sans resize-y focus:outline-none focus:ring-2 focus:ring-blue-500 focus:ring-opacity-20"
-              placeholder="Write your first message to start a discussion..."
-              rows="4"
-            ></textarea>
-            <button type="submit" class="px-4 py-2.5 bg-blue-500 hover:bg-blue-600 text-white rounded-lg disabled:opacity-50 disabled:cursor-not-allowed transition-colors font-medium" :disabled="!newMessage.trim() || loading">
-              Start Discussion
-            </button>
-          </form>
-        </div>
-
-        <!-- Annotation threads list -->
-        <div v-else class="flex flex-col">
+        <!-- Thread detail view -->
+        <template v-else-if="selectedThread">
           <AnnotationThread
-            v-for="thread in annotations"
-            :key="thread.id"
             :gallery-id="galleryId"
             :image-id="imageId"
-            :thread="thread"
-            @update="fetchAnnotations"
+            :thread="selectedThread"
+            @update="handleThreadUpdate"
           />
-        </div>
+        </template>
+
+        <!-- Thread list view -->
+        <template v-else>
+          <!-- Empty state -->
+          <div v-if="!annotations.length" class="text-center p-10 text-gray-500 dark:text-gray-400">
+            <p class="mb-4">No annotations yet for this image.</p>
+            <form v-if="!isGuest || userCompanies.length > 0" @submit.prevent="handleCreateAnnotation" class="flex flex-col gap-2">
+              <textarea
+                v-model="newMessage"
+                class="w-full rounded-lg p-3 border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-800 text-gray-900 dark:text-gray-100 font-sans resize-y focus:outline-none focus:ring-2 focus:ring-blue-500 focus:ring-opacity-20"
+                placeholder="Write your first message to start a discussion..."
+                rows="4"
+              ></textarea>
+              <button type="submit" class="px-4 py-2.5 bg-blue-500 hover:bg-blue-600 text-white rounded-lg disabled:opacity-50 disabled:cursor-not-allowed transition-colors font-medium" :disabled="!newMessage.trim() || loading">
+                Start Discussion
+              </button>
+            </form>
+          </div>
+
+          <!-- Thread list -->
+          <div v-else class="flex flex-col divide-y divide-gray-200 dark:divide-gray-700">
+            <button
+              v-for="thread in sortedAnnotations"
+              :key="thread.id"
+              @click="selectedThread = thread"
+              class="flex items-start gap-3 p-4 text-left hover:bg-gray-50 dark:hover:bg-gray-800 transition-colors w-full"
+            >
+              <!-- Thread avatar -->
+              <div class="w-10 h-10 rounded-full bg-blue-100 dark:bg-blue-900/30 flex items-center justify-center flex-shrink-0">
+                <span class="text-sm font-medium text-blue-600 dark:text-blue-400">
+                  {{ (thread.initialDisplayName || thread.initialUserName || '?').charAt(0).toUpperCase() }}
+                </span>
+              </div>
+              <!-- Thread info -->
+              <div class="flex-1 min-w-0">
+                <div class="flex items-center justify-between gap-2">
+                  <span class="text-sm font-medium text-gray-900 dark:text-gray-100 truncate">
+                    {{ thread.initialDisplayName || thread.initialUserName || 'Unknown' }}
+                  </span>
+                  <span v-if="thread.hasUnanswered" class="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-medium bg-blue-100 text-blue-800 dark:bg-blue-900/50 dark:text-blue-300 flex-shrink-0">
+                    new
+                  </span>
+                </div>
+                <p class="text-xs text-gray-500 dark:text-gray-400 mt-0.5 line-clamp-2">
+                  {{ thread.initialMessage }}
+                </p>
+                <div class="flex items-center gap-2 mt-1">
+                  <span class="text-[11px] text-gray-400 dark:text-gray-500">
+                    {{ thread.messageCount }} message{{ thread.messageCount !== 1 ? 's' : '' }}
+                  </span>
+                  <span class="text-[11px] text-gray-400 dark:text-gray-500">
+                    {{ formatRelativeTime(thread.lastMessageAt) }}
+                  </span>
+                </div>
+              </div>
+              <!-- Arrow indicator -->
+              <svg class="w-4 h-4 text-gray-400 flex-shrink-0 mt-1" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                <polyline points="9 18 15 12 9 6"/>
+              </svg>
+            </button>
+          </div>
+        </template>
       </div>
     </div>
   </div>
@@ -102,12 +156,16 @@ import AnnotationThread from './AnnotationThread.vue'
 import CompanyBadge from './CompanyBadge.vue'
 import { useAnnotations } from '@/composables/useAnnotations'
 import { useAuth } from '@/composables/useAuth'
+import { useAnnotationEvents } from '@/composables/useAnnotationEvents'
+import { useGalleryAnnotationEvents } from '@/composables/useGalleryAnnotationEvents'
 
 const props = defineProps<{
-  galleryId: number
-  imageId: number
+  galleryId?: number
+  imageId?: number
   fileName?: string
   isOpen: boolean
+  // Optional annotation ID for admin modal flow (bootstraps gallery/image context)
+  annotationId?: number
 }>()
 
 const emit = defineEmits<{
@@ -116,11 +174,27 @@ const emit = defineEmits<{
 
 const { user, isGuest } = useAuth()
 const { annotations, loading, fetchAnnotations, createAnnotation, error } = useAnnotations(
-  computed(() => props.galleryId),
-  computed(() => props.imageId)
+  computed(() => props.galleryId || 0),
+  computed(() => props.imageId || 0),
+  computed(() => props.annotationId || 0)
 )
 
 const newMessage = ref('')
+const selectedThread = ref<any | null>(null)
+
+// Thread list sorted newest-first (most recent activity on top)
+const sortedAnnotations = computed(() => {
+  return [...annotations.value].sort((a: any, b: any) => {
+    return new Date(b.lastMessageAt || b.createdAt || 0).getTime() - new Date(a.lastMessageAt || a.createdAt || 0).getTime()
+  })
+})
+
+// Thread-level SSE for real-time updates (getter function so the ID is read at connect time)
+const { lastMessage, connect, disconnect } = useAnnotationEvents(() => selectedThread.value?.id || 0)
+
+// Gallery-level SSE for badge updates while on the thread list view
+const { lastMessage: galleryMessage, connect: connectGallery, disconnect: disconnectGallery } =
+  useGalleryAnnotationEvents(computed(() => props.galleryId), computed(() => props.imageId))
 
 // Company info for guests
 const userCompanies = ref<Array<{ id: number; name: string }>>([])
@@ -140,17 +214,33 @@ async function loadUserCompanies() {
   }
 }
 
-// Fetch annotations when panel opens
+// Fetch annotations when panel opens (immediate=true because v-if creates the
+// component with isOpen already true, so the watcher would never fire otherwise)
 watch(() => props.isOpen, async (isOpen) => {
   if (isOpen) {
+    selectedThread.value = null
     await fetchAnnotations()
+    // Admin modal flow (bootstrapped from an annotation): show the thread list
+    // sorted newest-first so the admin can pick which thread to open. Only
+    // auto-select when there is exactly one thread for convenience.
+    if (props.annotationId) {
+      if (annotations.value.length === 1) {
+        selectedThread.value = annotations.value[0]
+      }
+    }
+    // Connect gallery-level SSE for badge updates while on the list view
+    connectGallery()
     // If auth is already ready, load companies immediately
     if (authReady.value) {
       await loadUserCompanies()
     }
     // Otherwise, loadUserCompanies will be triggered by the authReady watch
+  } else {
+    // Disconnect SSE when panel closes
+    disconnect()
+    disconnectGallery()
   }
-})
+}, { immediate: true })
 
 // Watch for auth initialization: when user becomes available, load companies if guest
 watch(user, (newUser) => {
@@ -170,6 +260,81 @@ watch(isGuest, (newIsGuest) => {
   }
 })
 
+// Connect thread-level SSE when a thread is selected
+watch(selectedThread, (newThread) => {
+  if (newThread && props.isOpen) {
+    connect()
+    // Mark the thread as read so the "new" badge is cleared
+    $fetch(`/api/annotations/${newThread.id}/read`, { method: 'POST' }).catch(() => {})
+    // Update the badge in the thread list immediately
+    const idx = annotations.value.findIndex((t: any) => t.id === newThread.id)
+    if (idx !== -1) {
+      annotations.value[idx] = { ...annotations.value[idx], hasUnanswered: false }
+    }
+  } else {
+    disconnect()
+  }
+})
+
+// React to thread-level new messages (when a thread is open)
+watch(lastMessage, (newMsg) => {
+  if (!newMsg) return
+
+  // Case 1: User is currently viewing THIS thread → auto-mark as read (they're looking at it)
+  if (selectedThread.value && selectedThread.value.id === newMsg.annotationId) {
+    // Skip if this is the user's own message — AnnotationThread already appended
+    // it optimistically; appending again here would create a duplicate bubble
+    const currentUser = (user.value as any)?.id
+    if (currentUser && newMsg.userId === currentUser) {
+      selectedThread.value.messageCount = selectedThread.value.messages.length
+      selectedThread.value.lastMessageAt = newMsg.createdAt
+      return
+    }
+    const exists = selectedThread.value.messages.some((m: any) => m.id === newMsg.id)
+    if (!exists) {
+      selectedThread.value.messages.push(newMsg)
+      selectedThread.value.messageCount = selectedThread.value.messages.length
+      selectedThread.value.lastMessageAt = newMsg.createdAt
+    }
+    // Keep the badge cleared since the user is actively viewing the thread
+    $fetch(`/api/annotations/${newMsg.annotationId}/read`, { method: 'POST' }).catch(() => {})
+    const idx = annotations.value.findIndex((t: any) => t.id === newMsg.annotationId)
+    if (idx !== -1) {
+      annotations.value[idx] = { ...annotations.value[idx], hasUnanswered: false, messageCount: selectedThread.value.messageCount, lastMessageAt: newMsg.createdAt }
+    }
+    return
+  }
+})
+
+// React to gallery-level new messages (badge updates while on the list view)
+watch(galleryMessage, (event) => {
+  if (!event || !event.message) return
+  const newMsg = event.message
+  const annotationId = event.annotationId
+
+  // If the user is viewing this thread, the thread-level handler already dealt with it
+  if (selectedThread.value && selectedThread.value.id === annotationId) {
+    return
+  }
+
+  // Otherwise (list view or different thread), re-apply the badge AND append the message
+  // so opening the thread later shows the latest content without a refetch
+  const idx = annotations.value.findIndex((t: any) => t.id === annotationId)
+  if (idx !== -1) {
+    const thread = annotations.value[idx]
+    const exists = (thread.messages || []).some((m: any) => m.id === newMsg.id)
+    if (!exists) {
+      thread.messages = [...(thread.messages || []), newMsg]
+    }
+    annotations.value[idx] = {
+      ...thread,
+      hasUnanswered: true,
+      messageCount: thread.messages.length,
+      lastMessageAt: newMsg.createdAt,
+    }
+  }
+})
+
 async function handleCreateAnnotation() {
   if (!newMessage.value.trim()) return
   
@@ -179,5 +344,44 @@ async function handleCreateAnnotation() {
   } catch (err: any) {
     console.error('Failed to create annotation:', err)
   }
+}
+
+async function handleThreadUpdate() {
+  // Update the selected thread in place without triggering the global loading state
+  // (fetchAnnotations sets loading=true which would hide the thread and cause flicker)
+  if (!selectedThread.value) return
+  try {
+    const fresh = await $fetch(`/api/annotations/${selectedThread.value.id}`)
+    // Merge fresh data into the existing thread object in place
+    // NOTE: messages array intentionally NOT replaced — the message was already
+    // appended optimistically by AnnotationThread; replacing re-renders all bubbles (flicker)
+    selectedThread.value.messageCount = fresh.messageCount
+    selectedThread.value.lastMessageAt = fresh.lastMessageAt
+    selectedThread.value.hasUnanswered = fresh.hasUnanswered
+    // Also update the thread entry in the list view
+    const idx = annotations.value.findIndex((t: any) => t.id === selectedThread.value.id)
+    if (idx !== -1) {
+      // Update list entry metadata only — do not spread `fresh` (it would replace
+      // the messages array and re-render the thread bubbles)
+      annotations.value[idx] = { ...annotations.value[idx], messageCount: fresh.messageCount, lastMessageAt: fresh.lastMessageAt, hasUnanswered: fresh.hasUnanswered }
+    }
+  } catch (e) {
+    console.error('[AnnotationPanel] Failed to refresh thread:', e)
+  }
+}
+
+function formatRelativeTime(dateStr: string): string {
+  const date = new Date(dateStr)
+  const now = new Date()
+  const diffMs = now.getTime() - date.getTime()
+  const diffMins = Math.floor(diffMs / 60000)
+  const diffHours = Math.floor(diffMs / 3600000)
+  const diffDays = Math.floor(diffMs / 86400000)
+
+  if (diffMins < 1) return 'just now'
+  if (diffMins < 60) return `${diffMins}m ago`
+  if (diffHours < 24) return `${diffHours}h ago`
+  if (diffDays < 7) return `${diffDays}d ago`
+  return date.toLocaleDateString()
 }
 </script>
