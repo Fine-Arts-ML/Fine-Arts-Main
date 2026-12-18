@@ -8,7 +8,7 @@
 import { ref, onUnmounted } from 'vue'
 
 export interface ThreadCountEvent {
-  type: 'annotation_unread_delta' | 'thread_read'
+  type: 'annotation_unread_delta' | 'thread_read' | 'message_deleted'
   annotationId: number
   galleryId: number
   fileId: number
@@ -46,7 +46,8 @@ export function useDashboardEvents(
         if (
           data.type === 'annotation_unread_delta' ||
           data.type === 'thread_read' ||
-          data.type === 'new_message'
+          data.type === 'new_message' ||
+          data.type === 'message_deleted'
         ) {
           onThreadCount(data as any)
         }

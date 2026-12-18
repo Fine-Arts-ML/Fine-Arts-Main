@@ -1,11 +1,12 @@
 // https://nuxt.com/docs/api/configuration/nuxt-config
 export default defineNuxtConfig({
   compatibilityDate: '2024-11-01',
+  // Devtools only in development — disabled in production builds.
   devtools: {
-    enabled: true,
+    enabled: process.env.NODE_ENV !== 'production',
 
     timeline: {
-      enabled: true,
+      enabled: process.env.NODE_ENV !== 'production',
     },
   },
   srcDir: 'src/',
@@ -97,4 +98,12 @@ export default defineNuxtConfig({
       },
     },
   },
+
+  // NOTE on secrets (2026-12-07): nothing new was introduced here.
+  // The app uses nuxt-auth-utils, which has ALWAYS encrypted session cookies
+  // with NUXT_SESSION_PASSWORD at runtime. Before, it was only set in the
+  // local .env (never committed), so it felt like "no key was needed".
+  // For Docker deployments the compose files now wire SESSION_SECRET from the
+  // .env next to docker-compose.yml into NUXT_SESSION_PASSWORD — same key you
+  // already had locally. No extra key is required beyond what you already use.
 })

@@ -96,6 +96,15 @@ export default defineEventHandler(async (event) => {
   }
 
   // Normalize to common shape
+  // NOTE on `id`: for claim rows the SELECT aliases the claim id as `claim_id`
+  // (no bare `id` column), and for like rows it is the like id. The row `id` is
+  // therefore only guaranteed to be an ANNOTATION id once at least one
+  // annotation has been merged into the group — the post-merge normalization
+  // loop below re-points `id` at the group's newest annotation id whenever the
+  // group has annotations. The admin Reply action bootstraps the AnnotationPanel
+  // from this id — if it were a claim/like id (or undefined), the panel's
+  // bootstrap fetch would 404 and show a dead-end empty state instead of the
+  // thread picker.
   interface ActivityRow {
     id: any; galleryId: any; fileId: any; userId: any;
     galleryName: string; fileName: string; previewUrl: string;
@@ -145,6 +154,20 @@ export default defineEventHandler(async (event) => {
     if (new Date(r.created_at) > new Date(e.latestCreatedAt)) {
       e.latestCreatedAt = r.created_at
       e.id = r.id
+    }
+  }
+
+  // Guarantee the row id is a valid ANNOTATION id whenever the group has
+  // annotations. The merge loops above only overwrite `id` when an annotation
+  // is newer than the like/claim that created the row — so a group whose claim
+  // is newer than all its annotations (common: claim made after the last
+  // discussion) kept `id` = claim id or undefined, and the admin Reply action
+  // opened a dead-end empty panel instead of the thread picker. Annotation
+  // rows are processed newest-first, so annotationIds[0] is always the group's
+  // newest annotation — point the row id at it unconditionally.
+  for (const e of byKey.values()) {
+    if (e.annotationsCount > 0 && e.annotationIds.length > 0) {
+      e.id = e.annotationIds[0]
     }
   }
 

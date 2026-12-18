@@ -222,10 +222,15 @@ async function fetchCompanies() {
 //  - annotation_unread_delta / thread_read → authoritative unread counters (SET)
 //  - new_message → update the chat list row (preview, count, badge, ordering)
 //    without a full refetch, so the list doesn't jump under the user.
+//  - message_deleted → refresh the chat-list row/preview when needed
 const { connect: connectEvents, disconnect: disconnectEvents } = useDashboardEvents(
   (event: any) => {
     if (event.type === 'new_message') {
       activity.applyNewMessage(event, (user.value as any)?.id)
+      return
+    }
+    if (event.type === 'message_deleted') {
+      activity.applyMessageDeleted(event)
       return
     }
     activity.applyUnreadCount(event.annotationId, event.unreadCount)

@@ -136,7 +136,8 @@ export default defineEventHandler(async (event) => {
       unreadMap.set(Number(r.annotation_id), Number(r.cnt) || 0)
     }
 
-    const result = visible.map((row) => {
+    // Per-thread rows (one row per annotation thread the guest participates in)
+    const threadRows = visible.map((row) => {
       const id = Number(row.id)
       const stats = statsMap.get(id)
       const latest = latestMap.get(id)
@@ -164,6 +165,38 @@ export default defineEventHandler(async (event) => {
               createdAt: latest.created_at ? new Date(latest.created_at).toISOString() : null,
             }
           : null,
+      }
+    })
+
+    // Aggregate threads into conversation rows.
+    // Grouping key: (gallery, file, thread owner). Threads only split into
+    // separate rows when they belong to a DIFFERENT gallery or are targeted
+    // at a DIFFERENT admin/user — everything else on the same file in the
+    // same gallery collapses into one row. The row's annotationId points at
+    // the newest thread in the group (what the thread modal opens first);
+    // the panel's picker then offers the sibling threads.
+    const groups = new Map<string, any[]>()
+    for (const row of threadRows) {
+      const key = `${row.galleryId}-${row.fileId}-${row.threadUserId}`
+      if (!groups.has(key)) groups.set(key, [])
+      groups.get(key)!.push(row)
+    }
+
+    const result = [...groups.values()].map((group) => {
+      // Newest activity first within the group
+      group.sort((a, b) => {
+        const at = a.lastMessageAt ? new Date(a.lastMessageAt).getTime() : 0
+        const bt = b.lastMessageAt ? new Date(b.lastMessageAt).getTime() : 0
+        return bt - at
+      })
+
+      const newest = group[0]
+      return {
+        ...newest,
+        annotationIds: group.map((g) => g.annotationId),
+        threadCount: group.length,
+        messageCount: group.reduce((sum, g) => sum + g.messageCount, 0),
+        unreadCount: group.reduce((sum, g) => sum + g.unreadCount, 0),
       }
     })
 

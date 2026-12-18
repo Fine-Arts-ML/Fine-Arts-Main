@@ -85,6 +85,11 @@ const loading = computed(() => interest.loading.value)
 // Dashboard SSE: update ONLY the unread counter of the affected row on new
 // messages — no full list refetch, so the list doesn't jump around under load.
 const { connect: connectDashboard, disconnect: disconnectDashboard } = useDashboardEvents((event) => {
+  // message_deleted: the delete endpoint already pushes an authoritative
+  // annotation_unread_delta right after, so the counter correction below
+  // handles it — nothing else to do here.
+  if (event.type === 'message_deleted') return
+
   // The server sends the AUTHORITATIVE unread count for this viewer (computed
   // from bre_annotation_reads). We SET the counter to this value — no increment/
   // decrement heuristics, so multiple admins/users each see their correct count.

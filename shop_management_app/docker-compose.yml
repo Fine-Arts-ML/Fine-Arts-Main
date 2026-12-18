@@ -7,6 +7,9 @@ services:
       - "3000:3000"
     environment:
       - NODE_ENV=production
+      # nuxt-auth-utils cookie-encryption secret (runtime). REQUIRED.
+      # Read from SESSION_SECRET in the .env file next to this compose file.
+      - NUXT_SESSION_PASSWORD=${SESSION_SECRET}
       - DB_HOST=${DB_HOST}
       - DB_PORT=${DB_PORT}
       - DB_NAME=${DB_NAME}
@@ -17,6 +20,11 @@ services:
       - NC_HOST=${NC_HOST}
       - RAG_SERVICE_URL=http://rag-search:8079
       - HASH_SERVICE_URL=http://hash-calc:8078
+      # Session encryption secret (nuxt-auth-utils). REQUIRED — the app refuses
+      # to start without it when NODE_ENV=production.
+      - SESSION_SECRET=${SESSION_SECRET}
+      # Seed-admin endpoint is disabled unless explicitly enabled (2026-12-07 fix).
+      - SEED_ADMIN_ENABLED=${SEED_ADMIN_ENABLED:-false}
     depends_on:
       rag-search:
         condition: service_started

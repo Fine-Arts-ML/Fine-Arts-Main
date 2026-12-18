@@ -24,15 +24,18 @@ export default defineEventHandler(async (event) => {
       throw createError({ statusCode: 400, statusMessage: 'Message is required' })
     }
 
-    // Get the annotation
+    // Get the annotation (with the author's display name for the response)
     const annotationResult = await db
       .select({
         id: annotations.id,
         userId: annotations.userId,
         galleryId: annotations.galleryId,
+        fileId: annotations.fileId,
         createdAt: annotations.createdAt,
+        userName: userAccounts.nextcloudUid,
       })
       .from(annotations)
+      .leftJoin(userAccounts, eq(userAccounts.id, annotations.userId))
       .where(eq(annotations.id, annotationId))
       .limit(1)
 
@@ -83,7 +86,9 @@ export default defineEventHandler(async (event) => {
       .set({ isEdited: true, editedAt: new Date() })
       .where(eq(annotations.id, annotationId))
 
-    // Return updated annotation with messages
+    // Return updated annotation with messages — full thread shape matching the
+    // GET endpoints, so clients can replace the local thread object without
+    // losing fields (initialMessage, messageCount, lastMessageAt, ...).
     const allMessages = await db
       .select({
         id: annotationMessages.id,
@@ -99,17 +104,29 @@ export default defineEventHandler(async (event) => {
       .where(eq(annotationMessages.annotationId, annotationId))
       .orderBy(annotationMessages.createdAt)
 
+    const messages = allMessages.map(m => ({
+      ...m,
+      createdAt: m.createdAt.toISOString(),
+      isEdited: m.id === messagesResult[0]?.id,
+      editedAt: m.id === messagesResult[0]?.id ? new Date().toISOString() : null,
+    }))
+
     return {
       id: annotation.id,
       galleryId: annotation.galleryId,
-      userId: annotation.userId,
+      fileId: annotation.fileId,
+      initialUserId: annotation.userId,
+      initialUserName: annotation.userName || '',
+      initialDisplayName: annotation.userName || '',
+      initialMessage: messagesResult[0]?.message || '',
       isEdited: true,
-      editedAt: new Date(),
-      messages: allMessages.map(m => ({
-        ...m,
-        isEdited: m.id === messagesResult[0].id,
-        editedAt: m.id === messagesResult[0].id ? new Date().toISOString() : null,
-      })),
+      editedAt: new Date().toISOString(),
+      lastMessageAt: messages.length > 0
+        ? messages[messages.length - 1]?.createdAt
+        : annotation.createdAt.toISOString(),
+      messageCount: messages.length,
+      hasUnanswered: false,
+      messages,
     }
   } catch (error: any) {
     if (error.statusCode) throw error

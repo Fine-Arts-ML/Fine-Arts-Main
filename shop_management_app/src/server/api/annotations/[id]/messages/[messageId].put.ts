@@ -1,6 +1,10 @@
-// Edit message (owner only, within 12 hours)
+// Edit message (owner only, within 2 minutes — NO admin exception)
+// Annotation threads may contain critical licensing discussions: nobody may
+// edit a message that is not their own, admins included, and only within a
+// short 2-minute grace window.
 import { db } from '~/lib/db'
 import { annotations, annotationMessages } from '~/lib/annotations-schema'
+import { userAccounts } from '~/lib/auth-schema'
 import { eq } from 'drizzle-orm'
 
 export default defineEventHandler(async (event) => {
@@ -43,18 +47,19 @@ export default defineEventHandler(async (event) => {
 
     const msg = messageResult[0]
 
-    // Check ownership
-    if (msg.userId !== user.id && user.role !== 'admin') {
+    // Check ownership — NO admin exception (licensing discussions must not be
+    // alterable by anyone but the author)
+    if (msg.userId !== user.id) {
       throw createError({ statusCode: 403, statusMessage: 'You can only edit your own messages' })
     }
 
-    // Check 12-hour edit window
+    // Check 2-minute edit window
     const createdAt = new Date(msg.createdAt)
     const now = new Date()
-    const hoursElapsed = (now.getTime() - createdAt.getTime()) / (1000 * 60 * 60)
+    const minutesElapsed = (now.getTime() - createdAt.getTime()) / (1000 * 60)
 
-    if (hoursElapsed > 12) {
-      throw createError({ statusCode: 403, statusMessage: 'Messages can only be edited within 12 hours of creation' })
+    if (minutesElapsed > 2) {
+      throw createError({ statusCode: 403, statusMessage: 'Messages can only be edited within 2 minutes of creation' })
     }
 
     // Update the message
@@ -77,8 +82,23 @@ export default defineEventHandler(async (event) => {
       .set({ isEdited: true, editedAt: new Date() })
       .where(eq(annotations.id, msg.annotationId))
 
+    // Fetch user info so the response has the same shape as the POST messages
+    // endpoint — clients replace the local message object with this response,
+    // so missing userName/displayName would strip the author name from the
+    // bubble (Vue prop warnings + blank avatar/name in the thread view).
+    const userInfo = await db
+      .select({
+        userName: userAccounts.nextcloudUid,
+        displayName: userAccounts.nextcloudUid,
+      })
+      .from(userAccounts)
+      .where(eq(userAccounts.id, msg.userId))
+      .limit(1)
+
     return {
       ...updated[0],
+      userName: userInfo[0]?.userName || '',
+      displayName: userInfo[0]?.displayName || '',
       isEdited: true,
       editedAt: new Date().toISOString(),
     }

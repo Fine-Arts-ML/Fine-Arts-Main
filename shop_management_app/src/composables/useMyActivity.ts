@@ -15,6 +15,10 @@ export interface MyActivitySummary {
 
 export interface MyMessageThread {
   annotationId: number
+  /** All thread ids in this aggregated conversation (newest first). */
+  annotationIds: number[]
+  /** Number of threads aggregated into this row (>1 = multi-thread group). */
+  threadCount: number
   galleryId: number
   galleryName: string
   fileId: number
@@ -24,6 +28,8 @@ export interface MyMessageThread {
   messageCount: number
   lastMessageAt: string | null
   unreadCount: number
+  /** Per-thread unread counts (parallel to annotationIds) for SSE corrections. */
+  perThreadUnread?: number[]
   myLastReadAt: string | null
   latestMessage: {
     id: number
@@ -140,11 +146,24 @@ export function useMyActivity() {
     filters.value = { galleryId: null, claimStatus: 'all', unreadOnly: false }
   }
 
-  /** Apply an authoritative unread count pushed over SSE (SET, not increment). */
+  /**
+   * Apply an authoritative unread count pushed over SSE (SET, not increment).
+   * Rows are aggregated per (gallery, file, thread owner), so the event's
+   * thread may be one of several threads in the row — adjust the row's
+   * aggregate by the per-thread delta.
+   */
   function applyUnreadCount(annotationId: number, unreadCount: number): void {
-    const row = messages.value.find((m) => m.annotationId === annotationId)
+    const row = messages.value.find((m) =>
+      m.annotationId === annotationId || (m.annotationIds || []).includes(annotationId)
+    )
     if (row) {
-      row.unreadCount = unreadCount
+      const idx = row.annotationId === annotationId
+        ? 0
+        : (row.annotationIds || []).indexOf(annotationId)
+      const delta = unreadCount - (row.perThreadUnread?.[idx] ?? 0)
+      if (!row.perThreadUnread) row.perThreadUnread = (row.annotationIds || []).map((_, i) => (i === 0 ? row.unreadCount : 0))
+      row.perThreadUnread[idx] = unreadCount
+      row.unreadCount = row.perThreadUnread.reduce((s, c) => s + c, 0)
       summary.value.unreadMessages = messages.value.reduce((sum, m) => sum + (m.unreadCount || 0), 0)
     }
   }
@@ -164,14 +183,18 @@ export function useMyActivity() {
     const { annotationId, message } = event
     if (!message) return
 
-    const idx = messages.value.findIndex((m) => m.annotationId === annotationId)
+    // Aggregated rows: the event's thread may be one of several threads in
+    // the row — match by the row's primary annotationId OR its member list.
+    const idx = messages.value.findIndex(
+      (m) => m.annotationId === annotationId || (m.annotationIds || []).includes(annotationId)
+    )
     if (idx === -1) {
       // Thread not in the list yet — refetch so it appears
       void fetchMessages()
       return
     }
 
-    const row = messages.value[idx]
+    const row = messages.value[idx]!
     const isMine = currentUserId !== undefined && Number(message.userId) === Number(currentUserId)
 
     // Update preview + count
@@ -195,7 +218,30 @@ export function useMyActivity() {
 
     // Move the thread to the top (newest activity first)
     const [moved] = messages.value.splice(idx, 1)
-    messages.value.unshift(moved)
+    if (moved) messages.value.unshift(moved)
+  }
+
+  /**
+   * Apply a `message_deleted` event pushed over SSE.
+   * If the deleted message is the thread's latest preview, the preview/count
+   * can't be recomputed client-side — refetch the list (same escape hatch as
+   * applyNewMessage for unknown threads). Otherwise the row is unaffected
+   * (the authoritative unread counters arrive separately via
+   * applyUnreadCount).
+   *
+   * @param event { annotationId, messageId }
+   */
+  function applyMessageDeleted(event: { annotationId: number; messageId: number }): void {
+    const row = messages.value.find(
+      (m) => m.annotationId === event.annotationId || (m.annotationIds || []).includes(event.annotationId)
+    )
+    if (!row) return
+    if (row.latestMessage && Number(row.latestMessage.id) === Number(event.messageId)) {
+      // The deleted message is the preview — refetch to get the new latest
+      void fetchMessages()
+    }
+    // Otherwise: row preview/count unaffected locally; unread counters are
+    // corrected by the authoritative annotation_unread_delta push.
   }
 
   return {
@@ -215,5 +261,6 @@ export function useMyActivity() {
     resetFilters,
     applyUnreadCount,
     applyNewMessage,
+    applyMessageDeleted,
   }
 }

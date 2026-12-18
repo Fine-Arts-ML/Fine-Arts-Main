@@ -76,8 +76,8 @@
         <!-- Thread detail view -->
         <template v-else-if="selectedThread">
           <AnnotationThread
-            :gallery-id="galleryId"
-            :image-id="imageId"
+            :gallery-id="effectiveGalleryId"
+            :image-id="effectiveImageId"
             :thread="selectedThread"
             @update="handleThreadUpdate"
           />
@@ -85,8 +85,17 @@
 
         <!-- Thread list view -->
         <template v-else>
+          <!-- Fetch error state — shown INSTEAD of the empty state so a failed
+               bootstrap (e.g. invalid annotation id) is never mistaken for
+               "no annotations yet" (silent dead end) -->
+          <div v-if="error" class="text-center p-10">
+            <AlertCircle class="w-12 h-12 text-red-500 dark:text-red-400 mx-auto mb-3" />
+            <p class="text-red-700 dark:text-red-400 font-medium">Could not load annotations</p>
+            <p class="text-sm text-gray-500 dark:text-gray-400 mt-1">{{ error }}</p>
+          </div>
+
           <!-- Empty state -->
-          <div v-if="!annotations.length" class="text-center p-10 text-gray-500 dark:text-gray-400">
+          <div v-else-if="!annotations.length" class="text-center p-10 text-gray-500 dark:text-gray-400">
             <p class="mb-4">No annotations yet for this image.</p>
             <form v-if="!isGuest || userCompanies.length > 0" @submit.prevent="handleCreateAnnotation" class="flex flex-col gap-2">
               <textarea
@@ -191,6 +200,27 @@ watch(annotations, (list) => {
 const newMessage = ref('')
 const selectedThread = ref<any | null>(null)
 
+// Effective gallery/image context.
+// Guest flow: comes from props. Admin modal flow: the panel is bootstrapped
+// from an annotationId and NO gallery/image props are passed, so the ids are
+// derived from the fetched threads (each thread carries galleryId + fileId).
+// Without this, AnnotationThread receives undefined galleryId/imageId and
+// Vue logs prop type warnings (NaN).
+const effectiveGalleryId = ref<number>(0)
+const effectiveImageId = ref<number>(0)
+
+function syncImageContext() {
+  if (props.galleryId) effectiveGalleryId.value = Number(props.galleryId)
+  if (props.imageId) effectiveImageId.value = Number(props.imageId)
+  if (!effectiveGalleryId.value || !effectiveImageId.value) {
+    const t = selectedThread.value || annotations.value[0]
+    if (t) {
+      if (t.galleryId != null) effectiveGalleryId.value = Number(t.galleryId)
+      if (t.fileId != null) effectiveImageId.value = Number(t.fileId)
+    }
+  }
+}
+
 // DEBUG: trace selectedThread mutations (messages lost diagnosis)
 watch(selectedThread, (t) => {
   if (!t) {
@@ -212,11 +242,13 @@ const sortedAnnotations = computed(() => {
 })
 
 // Thread-level SSE for real-time updates (getter function so the ID is read at connect time)
-const { lastMessage, connect, disconnect } = useAnnotationEvents(() => selectedThread.value?.id || 0)
+const { lastMessage, lastDeleted, connect, disconnect } = useAnnotationEvents(() => selectedThread.value?.id || 0)
 
 // Gallery-level SSE for badge updates while on the thread list view
-const { lastMessage: galleryMessage, connect: connectGallery, disconnect: disconnectGallery } =
-  useGalleryAnnotationEvents(computed(() => props.galleryId), computed(() => props.imageId))
+// (uses the effective ids so the admin modal flow — which has no gallery/image
+// props — also receives badge updates once the context is resolved)
+const { lastMessage: galleryMessage, lastDeleted: galleryDeleted, connect: connectGallery, disconnect: disconnectGallery } =
+  useGalleryAnnotationEvents(computed(() => effectiveGalleryId.value), computed(() => effectiveImageId.value))
 
 // Company info for guests
 const userCompanies = ref<Array<{ id: number; name: string }>>([])
@@ -242,13 +274,15 @@ watch(() => props.isOpen, async (isOpen) => {
   if (isOpen) {
     selectedThread.value = null
     await fetchAnnotations()
-    // Admin modal flow (bootstrapped from an annotation): show the thread list
-    // sorted newest-first so the admin can pick which thread to open. Only
-    // auto-select when there is exactly one thread for convenience.
+    // Resolve the gallery/image context (props or derived from the threads)
+    syncImageContext()
+    // Admin/my-activity modal flow (bootstrapped from an annotation): open
+    // the bootstrapped thread directly (mirrors the guest flow — the row the
+    // user clicked represents this thread). The thread LIST is still reachable
+    // via the back button when the group has multiple sibling threads.
     if (props.annotationId) {
-      if (annotations.value.length === 1) {
-        selectedThread.value = annotations.value[0]
-      }
+      const bootstrap = annotations.value.find((t: any) => t.id === props.annotationId)
+      selectedThread.value = bootstrap || (annotations.value.length === 1 ? annotations.value[0] : null)
     }
     // Connect gallery-level SSE for badge updates while on the list view
     connectGallery()
@@ -285,6 +319,8 @@ watch(isGuest, (newIsGuest) => {
 // Connect thread-level SSE when a thread is selected
 watch(selectedThread, (newThread) => {
   if (newThread && props.isOpen) {
+    // Keep the gallery/image context in sync with the opened thread
+    syncImageContext()
     connect()
     // Mark the thread as read so the "new" badge is cleared
     $fetch(`/api/annotations/${newThread.id}/read`, { method: 'POST' }).catch(() => {})
@@ -328,6 +364,38 @@ watch(lastMessage, (newMsg) => {
   }
 })
 
+// React to thread-level message deletions (a viewer deleted a message in this thread)
+watch(lastDeleted, (event) => {
+  if (!event) return
+  const annotationId = event.annotationId
+  const messageId = event.messageId
+  if (!selectedThread.value || selectedThread.value.id !== annotationId) return
+
+  const thread = selectedThread.value
+  const idx = (thread.messages || []).findIndex((m: any) => Number(m.id) === Number(messageId))
+  if (idx === -1) return // not present locally (e.g. already refetched) — ignore
+
+  thread.messages.splice(idx, 1)
+  thread.messageCount = thread.messages.length
+  // If the deleted message was the latest, lastMessageAt needs a recompute —
+  // take the newest remaining message, or fall back to the thread creation time
+  if (thread.messages.length > 0) {
+    thread.lastMessageAt = thread.messages[thread.messages.length - 1].createdAt
+  } else {
+    thread.lastMessageAt = thread.createdAt || thread.lastMessageAt
+  }
+
+  // Sync the list-view entry metadata too
+  const listIdx = annotations.value.findIndex((t: any) => t.id === annotationId)
+  if (listIdx !== -1) {
+    annotations.value[listIdx] = {
+      ...annotations.value[listIdx],
+      messageCount: thread.messageCount,
+      lastMessageAt: thread.lastMessageAt,
+    }
+  }
+})
+
 // React to gallery-level new messages (badge updates while on the list view)
 watch(galleryMessage, (event) => {
   if (!event || !event.message) return
@@ -355,6 +423,18 @@ watch(galleryMessage, (event) => {
       lastMessageAt: newMsg.createdAt,
     }
   }
+})
+
+// React to gallery-level message deletions (thread list view)
+// Deletions affect counts/preview/ordering — refetch so the list stays
+// consistent without client-side recomputation (low-frequency event).
+watch(galleryDeleted, (event) => {
+  if (!event || !event.annotationId) return
+  // If the user is viewing this thread, the thread-level handler already dealt with it
+  if (selectedThread.value && selectedThread.value.id === event.annotationId) {
+    return
+  }
+  void fetchAnnotations()
 })
 
 async function handleCreateAnnotation() {

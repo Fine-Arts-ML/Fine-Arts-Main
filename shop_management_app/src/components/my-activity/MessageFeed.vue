@@ -60,6 +60,13 @@
               {{ thread.messageCount }} message{{ thread.messageCount !== 1 ? 's' : '' }}
             </span>
             <span
+              v-if="thread.threadCount > 1"
+              class="inline-flex items-center gap-1 rounded-full bg-muted text-muted-foreground px-2 py-0.5 text-[10px] font-medium"
+              :title="`${thread.threadCount} separate threads on this image`"
+            >
+              {{ thread.threadCount }} threads
+            </span>
+            <span
               v-if="thread.unreadCount > 0"
               class="inline-flex items-center gap-1 rounded-full bg-blue-100 text-blue-800 dark:bg-blue-900/50 dark:text-blue-300 px-2 py-0.5 text-[10px] font-medium"
             >

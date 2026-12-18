@@ -48,27 +48,40 @@ export function useAuth(): UseAuthReturn {
     return userLevel >= requiredLevel
   }
 
+  // Shared in-flight session-check promise.
+  // Multiple callers (the auth plugin, global middleware, per-page middleware)
+  // all want the session on a hard refresh; without sharing, they would race
+  // and route middleware could observe `user === null` mid-flight and wrongly
+  // redirect to /login. All callers now await the SAME promise.
+  let sessionCheckInFlight: Promise<void> | null = null
+
   // Check session from server
   async function checkSession(): Promise<void> {
     if (user.value) return // Already loaded
-    
+    if (sessionCheckInFlight) return sessionCheckInFlight // Join in-flight check
+
     isLoading.value = true
     error.value = null
 
-    try {
-      const result = await $fetch<{ authenticated: boolean; user?: AuthUser }>('/api/auth/session')
-      
-      if (result.authenticated && result.user) {
-        user.value = result.user
-      } else {
+    sessionCheckInFlight = (async () => {
+      try {
+        const result = await $fetch<{ authenticated: boolean; user?: AuthUser }>('/api/auth/session')
+
+        if (result.authenticated && result.user) {
+          user.value = result.user
+        } else {
+          user.value = null
+        }
+      } catch (e) {
+        console.error('[auth] Session check failed:', e)
         user.value = null
+      } finally {
+        isLoading.value = false
+        sessionCheckInFlight = null
       }
-    } catch (e) {
-      console.error('[auth] Session check failed:', e)
-      user.value = null
-    } finally {
-      isLoading.value = false
-    }
+    })()
+
+    return sessionCheckInFlight
   }
 
   // Login

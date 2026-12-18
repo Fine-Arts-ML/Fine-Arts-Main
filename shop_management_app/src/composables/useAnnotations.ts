@@ -8,9 +8,11 @@ export interface UseAnnotationsReturn {
   fetchAnnotations: () => Promise<AnnotationThread[]>
   createAnnotation: (message: string) => Promise<AnnotationThread>
   addMessage: (annotationId: number, message: string) => Promise<AnnotationMessageWithUser>
+  deleteMessage: (annotationId: number, messageId: number) => Promise<void>
   editAnnotation: (annotationId: number, message: string) => Promise<AnnotationThread>
   editMessage: (annotationId: number, messageId: number, message: string) => Promise<AnnotationMessageWithUser>
   isEditable: (item: { createdAt: string }) => boolean
+  isDeletable: (item: { createdAt: string }) => boolean
   getTimeRemaining: (item: { createdAt: string }) => string
 }
 
@@ -19,7 +21,11 @@ export function useAnnotations(galleryId: Ref<number>, imageId: Ref<number>, boo
   const loading = ref(false)
   const error = ref<string | null>(null)
 
-  const EDIT_WINDOW_HOURS = 12
+  // Messages can only be edited within 2 minutes of creation (backend enforces
+  // the same rule in messages/[messageId].put.ts). Annotation threads may
+  // contain critical licensing discussions — nobody should be able to alter
+  // their own messages long after posting.
+  const EDIT_WINDOW_MINUTES = 2
 
   // Resolve the bootstrap annotation ID (for admin modal usage where we start from an annotation ID)
   function getBootstrapId(): number {
@@ -138,15 +144,44 @@ export function useAnnotations(galleryId: Ref<number>, imageId: Ref<number>, boo
         { method: 'PUT', body: { message } }
       )
 
-      // Update local state
+      // Update local state — MERGE at the thread level (do not wholesale
+      // replace): the PUT response may omit fields the local copy already
+      // has, and replacing would strip them (Vue prop warnings / blank UI).
       const index = annotations.value.findIndex(a => a.id === annotationId)
       if (index !== -1) {
-        annotations.value[index] = result
+        annotations.value[index] = { ...annotations.value[index], ...result }
       }
 
       return result
     } catch (err: any) {
       error.value = err.statusMessage || 'Failed to edit annotation'
+      throw err
+    } finally {
+      loading.value = false
+    }
+  }
+
+  async function deleteMessage(annotationId: number, messageId: number): Promise<void> {
+    loading.value = true
+    error.value = null
+
+    try {
+      await $fetch(
+        `/api/annotations/${annotationId}/messages/${messageId}`,
+        { method: 'DELETE' }
+      )
+
+      // Update local state - remove the message from the thread
+      const thread = annotations.value.find(a => a.id === annotationId)
+      if (thread) {
+        const msgIndex = thread.messages.findIndex(m => m.id === messageId)
+        if (msgIndex !== -1) {
+          thread.messages.splice(msgIndex, 1)
+          thread.messageCount = thread.messages.length
+        }
+      }
+    } catch (err: any) {
+      error.value = err.statusMessage || 'Failed to delete message'
       throw err
     } finally {
       loading.value = false
@@ -163,12 +198,15 @@ export function useAnnotations(galleryId: Ref<number>, imageId: Ref<number>, boo
         { method: 'PUT', body: { message } }
       )
 
-      // Update local state
+      // Update local state — MERGE into the existing message instead of
+      // replacing it: the PUT response may omit fields the client already
+      // has (e.g. userName/displayName), and a wholesale replacement would
+      // strip them and produce Vue prop warnings / blank author info.
       const thread = annotations.value.find(a => a.id === annotationId)
       if (thread) {
         const msgIndex = thread.messages.findIndex(m => m.id === messageId)
         if (msgIndex !== -1) {
-          thread.messages[msgIndex] = result
+          thread.messages[msgIndex] = { ...thread.messages[msgIndex], ...result }
         }
       }
 
@@ -184,22 +222,25 @@ export function useAnnotations(galleryId: Ref<number>, imageId: Ref<number>, boo
   function isEditable(item: { createdAt: string }): boolean {
     const created = new Date(item.createdAt)
     const now = new Date()
-    const hoursElapsed = (now.getTime() - created.getTime()) / (1000 * 60 * 60)
-    return hoursElapsed <= EDIT_WINDOW_HOURS
+    const minutesElapsed = (now.getTime() - created.getTime()) / (1000 * 60)
+    return minutesElapsed <= EDIT_WINDOW_MINUTES
+  }
+
+  /** Whether the message is still within the 2-minute delete window. */
+  function isDeletable(item: { createdAt: string }): boolean {
+    return isEditable(item)
   }
 
   function getTimeRemaining(item: { createdAt: string }): string {
     const created = new Date(item.createdAt)
     const now = new Date()
-    const remainingMs = (EDIT_WINDOW_HOURS * 60 * 60 * 1000) - (now.getTime() - created.getTime())
-    
+    const remainingMs = (EDIT_WINDOW_MINUTES * 60 * 1000) - (now.getTime() - created.getTime())
+
     if (remainingMs <= 0) return '0m'
-    
-    const hours = Math.floor(remainingMs / (1000 * 60 * 60))
-    const minutes = Math.floor((remainingMs % (1000 * 60 * 60)) / (1000 * 60))
-    
-    if (hours > 0) return `${hours}h ${minutes}m`
-    return `${minutes}m`
+
+    const minutes = Math.floor(remainingMs / (1000 * 60))
+    const seconds = Math.floor((remainingMs % (1000 * 60)) / 1000)
+    return `${minutes}m ${seconds}s`
   }
 
   return {
@@ -209,9 +250,11 @@ export function useAnnotations(galleryId: Ref<number>, imageId: Ref<number>, boo
     fetchAnnotations,
     createAnnotation,
     addMessage,
+    deleteMessage,
     editAnnotation,
     editMessage,
     isEditable,
+    isDeletable,
     getTimeRemaining,
   }
 }

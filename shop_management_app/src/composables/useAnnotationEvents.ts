@@ -6,6 +6,7 @@ import { ref, onUnmounted, watch, type Ref } from 'vue'
 export function useAnnotationEvents(annotationId: Ref<number> | (() => number)) {
   const isConnected = ref(false)
   const lastMessage = ref<any>(null)
+  const lastDeleted = ref<any>(null)
   let eventSource: EventSource | null = null
 
   function getId(): number {
@@ -32,6 +33,10 @@ export function useAnnotationEvents(annotationId: Ref<number> | (() => number)) 
         if (data.type === 'new_message') {
           lastMessage.value = data.message
           console.log(`[SSE] Received new message for annotation ${id}`)
+        }
+        if (data.type === 'message_deleted') {
+          lastDeleted.value = data
+          console.log(`[SSE] Received message_deleted for annotation ${id}, message ${data.messageId}`)
         }
       } catch (e) {
         console.error('[SSE] Failed to parse event:', e)
@@ -60,6 +65,7 @@ export function useAnnotationEvents(annotationId: Ref<number> | (() => number)) 
   return {
     isConnected,
     lastMessage,
+    lastDeleted,
     connect,
     disconnect,
   }

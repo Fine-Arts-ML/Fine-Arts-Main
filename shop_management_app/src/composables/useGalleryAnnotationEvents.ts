@@ -6,6 +6,7 @@ import { ref, onUnmounted, type Ref } from 'vue'
 export function useGalleryAnnotationEvents(galleryId: Ref<number>, imageId: Ref<number>) {
   const isConnected = ref(false)
   const lastMessage = ref<any>(null)
+  const lastDeleted = ref<any>(null)
   let eventSource: EventSource | null = null
 
   function connect() {
@@ -27,6 +28,10 @@ export function useGalleryAnnotationEvents(galleryId: Ref<number>, imageId: Ref<
         if (data.type === 'new_message') {
           lastMessage.value = data
           console.log(`[SSE-gallery] Received new message event for gallery ${galleryId.value} image ${imageId.value}`)
+        }
+        if (data.type === 'message_deleted') {
+          lastDeleted.value = data
+          console.log(`[SSE-gallery] Received message_deleted event for gallery ${galleryId.value} image ${imageId.value}, message ${data.messageId}`)
         }
       } catch (e) {
         console.error('[SSE-gallery] Failed to parse event:', e)
@@ -54,6 +59,7 @@ export function useGalleryAnnotationEvents(galleryId: Ref<number>, imageId: Ref<
   return {
     isConnected,
     lastMessage,
+    lastDeleted,
     connect,
     disconnect,
   }

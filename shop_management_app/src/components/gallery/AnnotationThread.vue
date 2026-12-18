@@ -65,6 +65,7 @@ import { ref, computed, nextTick, watch, onMounted } from 'vue'
 import MessageBubble from './MessageBubble.vue'
 import MessageInput from './MessageInput.vue'
 import { useAnnotations } from '@/composables/useAnnotations'
+import { useAuth } from '@/composables/useAuth'
 
 const props = defineProps<{
   galleryId: number
@@ -96,7 +97,8 @@ const emit = defineEmits<{
   update: []
 }>()
 
-const { addMessage, editMessage, isEditable } = useAnnotations(
+const { user } = useAuth()
+const { addMessage, editMessage, deleteMessage, isEditable, isDeletable } = useAnnotations(
   computed(() => props.galleryId),
   computed(() => props.imageId)
 )
@@ -167,11 +169,17 @@ watch(messages, () => {
 }, { deep: true })
 
 function canEditMessage(msg: any): boolean {
-  return isEditable({ createdAt: msg.createdAt })
+  // Only the message owner may edit, within the 2-minute window
+  // (backend enforces the same rule — NO admin exception)
+  const isOwner = user.value?.id === msg.userId
+  return isOwner && isEditable({ createdAt: msg.createdAt })
 }
 
 function canDeleteMessage(msg: any): boolean {
-  return true // Admin can delete any, owner can delete own (handled by backend)
+  // Only the message owner may delete, within the 2-minute window
+  // (backend enforces the same rule — NO admin exception)
+  const isOwner = user.value?.id === msg.userId
+  return isOwner && isDeletable({ createdAt: msg.createdAt })
 }
 
 async function handleSendMessage(text: string) {
@@ -193,7 +201,10 @@ async function handleEditMessage(messageId: number, text: string) {
     const updatedMsg = await editMessage(props.thread.id, messageId, text)
     const index = messages.value.findIndex((m: any) => m.id === messageId)
     if (index !== -1) {
-      messages.value[index] = updatedMsg
+      // MERGE into the existing message (the edit response may omit fields
+      // the local copy already has, e.g. userName/displayName — replacing
+      // wholesale would strip the author name and trigger Vue prop warnings)
+      messages.value[index] = { ...messages.value[index], ...updatedMsg }
     }
     emit('update')
   } catch (err: any) {
@@ -204,8 +215,17 @@ async function handleEditMessage(messageId: number, text: string) {
 }
 
 async function handleDeleteMessage(messageId: number) {
-  // Message deletion would need a separate endpoint
-  // For now, just log it - backend DELETE endpoint would be added
-  console.log('Delete message:', messageId)
+  try {
+    loading.value = true
+    await deleteMessage(props.thread.id, messageId)
+    // Remove the message from the local view (composable already updated the
+    // shared thread state; keep the local list in sync too)
+    messages.value = messages.value.filter((m: any) => m.id !== messageId)
+    emit('update')
+  } catch (err: any) {
+    console.error('Failed to delete message:', err)
+  } finally {
+    loading.value = false
+  }
 }
 </script>
