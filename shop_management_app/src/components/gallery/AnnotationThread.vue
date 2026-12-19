@@ -2,11 +2,9 @@
 <template>
   <div class="annotation-thread flex flex-col h-full">
     <!-- Thread header -->
-    <div class="px-4 py-3 border-b border-border bg-muted">
-      <div class="flex items-start justify-between gap-2">
-        <h4 class="text-sm font-semibold text-foreground truncate">
-          {{ thread.initialMessage.substring(0, 50) }}{{ thread.initialMessage.length > 50 ? '...' : '' }}
-        </h4>
+    <div class="px-4 py-2 border-b border-border bg-muted">
+      <div class="flex items-center gap-2 mt-1">
+        <div class="flex items-start justify-between gap-2">
         <!-- Resolve action (only for active threads, owner or admin/user) -->
         <button
           v-if="!isResolved && canResolve"
@@ -21,14 +19,20 @@
           Resolve
         </button>
         <span v-else-if="isResolved" class="flex-shrink-0 inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-medium bg-green-100 text-green-800 dark:bg-green-900/50 dark:text-green-300">
-          resolved
+          Resolved
         </span>
       </div>
-      <div class="flex items-center gap-2 mt-1">
-        <span class="text-xs text-muted-foreground">{{ thread.messageCount }} messages</span>
+      <div class="flex items-center gap-2">
+      <span class="text-xs text-muted-foreground">| {{ thread.messageCount }} messages</span>
         <span v-if="thread.hasUnanswered" class="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-medium bg-primary/10 text-primary">
           unread
         </span>
+        </div>
+      </div>
+      <div class="h-4 flex items-start justify-between mt-1  ">
+          <h4 class="text-sm font-semibold text-foreground truncate">
+          {{ thread.initialMessage.substring(0, 50) }}{{ thread.initialMessage.length > 50 ? '...' : '' }}
+        </h4>
       </div>
     </div>
     
@@ -93,6 +97,9 @@ const props = defineProps<{
   galleryId: number
   imageId: number
   isResolved?: boolean
+  /** Display name of the counterparty (gallery maintainer) — shown to guests
+   *  so they know WHO they are talking to (threads always target the maintainer) */
+  counterpartyName?: string
   thread: {
     id: number
     initialUserId: number

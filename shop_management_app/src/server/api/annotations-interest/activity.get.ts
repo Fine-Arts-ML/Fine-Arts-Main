@@ -68,6 +68,7 @@ export default defineEventHandler(async (event) => {
            fc.name AS filename, '/api/files/preview-proxy/' || a.file_id || '?x=64&y=64' AS thumb,
            la.nextcloud_uid, la.nextcloud_uid AS display, a.created_at,
            (SELECT COUNT(*) FROM bre_annotation_messages m WHERE m.annotation_id = a.id) AS msg_count,
+           (SELECT MAX(m.created_at) FROM bre_annotation_messages m WHERE m.annotation_id = a.id) AS last_msg_at,
            (SELECT COUNT(*) FROM bre_annotation_messages m
               WHERE m.annotation_id = a.id
                 AND m.user_id <> ${viewerId}
@@ -120,7 +121,9 @@ export default defineEventHandler(async (event) => {
     types: string[]; claimStatuses: string[]; status: string | null;
     annotationsCount: number; unansweredCount: number;
     annotationIds: number[]; claimIds: number[];
-    latestCreatedAt: any; createdAt: any
+    latestCreatedAt: any; createdAt: any;
+    /** Timestamp of the newest message across the group's threads (null if no messages) */
+    lastAnnotationAt: any
   }
   const toRow = (r: any, types: string[], claimStatuses: string[]): ActivityRow => ({
     id: r.id, galleryId: r.gallery_id, fileId: r.file_id, userId: r.user_id,
@@ -130,7 +133,8 @@ export default defineEventHandler(async (event) => {
     types, claimStatuses, status: null, annotationsCount: 0, unansweredCount: 0,
     annotationIds: [] as number[],
     claimIds: [] as number[],
-    latestCreatedAt: r.created_at, createdAt: r.created_at
+    latestCreatedAt: r.created_at, createdAt: r.created_at,
+    lastAnnotationAt: null
   })
 
   // Merge likes + claims + annotations by key (gallery_id-file_id-user_id)
@@ -158,6 +162,11 @@ export default defineEventHandler(async (event) => {
     e.annotationsCount += 1
     e.annotationIds.push(Number(r.id))
     e.unansweredCount += Number(r.unread_count) || 0
+    // Track the newest MESSAGE timestamp across the group's threads — the
+    // client-side default sort orders by this ("latest annotation activity")
+    if (r.last_msg_at && (!e.lastAnnotationAt || new Date(r.last_msg_at) > new Date(e.lastAnnotationAt))) {
+      e.lastAnnotationAt = r.last_msg_at
+    }
     // Keep the row id pointing at the most recent annotation for the Reply action
     if (new Date(r.created_at) > new Date(e.latestCreatedAt)) {
       e.latestCreatedAt = r.created_at

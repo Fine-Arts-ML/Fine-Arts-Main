@@ -18,18 +18,28 @@
       <table class="w-full">
         <thead>
           <tr class="bg-muted text-muted-foreground text-xs font-semibold uppercase tracking-wider">
-            <th class="px-4 py-3 text-left">Gallery</th>
-            <th class="px-4 py-3 text-left">Image</th>
-            <th class="px-4 py-3 text-left">Guest</th>
-            <th class="px-4 py-3 text-left">Company</th>
-            <th class="px-4 py-3 text-left">Type</th>
-            <th class="px-4 py-3 text-left">Status</th>
-            <th class="px-4 py-3 text-center">Messages</th>
+            <th
+              v-for="col in columns"
+              :key="col.key"
+              class="px-4 py-3 text-left"
+              :class="col.key === 'messages' ? 'text-center' : ''"
+            >
+              <button
+                @click="toggleSort(col.key)"
+                class="inline-flex items-center gap-1 uppercase tracking-wider hover:text-foreground transition-colors cursor-pointer select-none"
+                :title="`Sort by ${col.label}`"
+              >
+                {{ col.label }}
+                <ArrowUpDown v-if="sortKey !== col.key" class="w-3 h-3 opacity-40" />
+                <ArrowUp v-else-if="sortDir === 'asc'" class="w-3 h-3" />
+                <ArrowDown v-else class="w-3 h-3" />
+              </button>
+            </th>
           </tr>
         </thead>
         <tbody>
           <tr
-            v-for="item in activity"
+            v-for="item in sortedActivity"
             :key="item.fileId + '-' + item.userId"
             class="border-b border-border hover:bg-muted/50 transition-colors"
           >
@@ -117,7 +127,7 @@
                   @change="handleStatusChange(item, $event)"
                   title="Set claim status (grant or decline license rights)"
                   class="text-xs font-medium rounded-full px-2.5 py-0.5 border cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                  :class="statusSelectClasses[item.claimStatuses[0]] || 'border-border bg-background text-foreground'"
+                  :class="statusSelectClasses[item.claimStatuses[0]!] || 'border-border bg-background text-foreground'"
                 >
                   <option value="pending">Pending</option>
                   <option value="claimed">Claimed</option>
@@ -161,8 +171,9 @@
 </template>
 
 <script setup lang="ts">
+import { ref, computed } from 'vue'
 import {
-  Heart, MessageSquare, ImageIcon, Loader2, Building2,
+  Heart, MessageSquare, ImageIcon, Loader2, Building2, ArrowUpDown, ArrowUp, ArrowDown,
 } from 'lucide-vue-next'
 import type { ActivityItem } from '@/lib/annotations-schema'
 
@@ -171,7 +182,7 @@ interface Props {
   loading?: boolean
 }
 
-withDefaults(defineProps<Props>(), {
+const props = withDefaults(defineProps<Props>(), {
   loading: false,
 })
 
@@ -179,6 +190,80 @@ const emit = defineEmits<{
   reply: [activity: ActivityItem]
   updateStatus: [activity: ActivityItem, newStatus: string]
 }>()
+
+// --- Client-side column sorting ---
+type SortKey = 'gallery' | 'image' | 'guest' | 'company' | 'type' | 'status' | 'messages'
+type SortDir = 'asc' | 'desc'
+
+const columns: { key: SortKey; label: string }[] = [
+  { key: 'gallery', label: 'Gallery' },
+  { key: 'image', label: 'Image' },
+  { key: 'guest', label: 'Guest' },
+  { key: 'company', label: 'Company' },
+  { key: 'type', label: 'Type' },
+  { key: 'status', label: 'Status' },
+  { key: 'messages', label: 'Messages' },
+]
+
+// Default sort: latest annotation activity first (rows without messages
+// fall back to their latest activity timestamp, then to the bottom for 'desc')
+const sortKey = ref<SortKey>('messages')
+const sortDir = ref<SortDir>('desc')
+
+function toggleSort(key: SortKey) {
+  if (sortKey.value === key) {
+    sortDir.value = sortDir.value === 'asc' ? 'desc' : 'asc'
+  } else {
+    sortKey.value = key
+    // Text columns default to A→Z; numeric/date columns default to newest/largest first
+    sortDir.value = key === 'gallery' || key === 'image' || key === 'guest' || key === 'company' ? 'asc' : 'desc'
+  }
+}
+
+/** Extract the comparable value for a row under the active sort key. */
+function sortValue(item: ActivityItem, key: SortKey): string | number {
+  switch (key) {
+    case 'gallery':
+      return (item.galleryName || '').toLowerCase()
+    case 'image':
+      return (item.fileName || '').toLowerCase()
+    case 'guest':
+      return (item.displayName || '').toLowerCase()
+    case 'company':
+      return (item.companyName || '').toLowerCase()
+    case 'type':
+      // Sort by the first activity type (stable ordering: annotation > claim > like)
+      return item.types.includes('annotation') ? 2 : item.types.includes('claim') ? 1 : 0
+    case 'status':
+      // Pending > claimed > declined ordering, then 'none'
+      if (item.claimStatuses.includes('pending')) return 2
+      if (item.claimStatuses.includes('claimed')) return 1
+      if (item.claimStatuses.includes('declined')) return 0
+      return -1
+    case 'messages':
+    default: {
+      // Latest annotation MESSAGE time when available, else the row's latest
+      // activity time (likes/claims/annotation creation)
+      const msgTime = item.lastAnnotationAt ? new Date(item.lastAnnotationAt).getTime() : 0
+      const activityTime = item.latestCreatedAt ? new Date(item.latestCreatedAt).getTime() : 0
+      return Math.max(msgTime, activityTime)
+    }
+  }
+}
+
+const sortedActivity = computed(() => {
+  const rows = [...props.activity]
+  const dir = sortDir.value === 'asc' ? 1 : -1
+  rows.sort((a, b) => {
+    const va = sortValue(a, sortKey.value)
+    const vb = sortValue(b, sortKey.value)
+    if (typeof va === 'string' && typeof vb === 'string') {
+      return va.localeCompare(vb) * dir
+    }
+    return ((va as number) - (vb as number)) * dir
+  })
+  return rows
+})
 
 // Status color mapping for the STATUS column select (transferred from the
 // former TYPE column claim bubbles) — follows DESIGN_PLAN §5.5 badge colors

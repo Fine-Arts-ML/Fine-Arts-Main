@@ -217,6 +217,8 @@ export interface ActivityItem {
   claimIds?: number[]
   latestCreatedAt: string
   createdAt: string
+  /** Timestamp of the newest message across the row's threads (null if none) */
+  lastAnnotationAt?: string | null
 }
 
 /** Guest info for dropdown */

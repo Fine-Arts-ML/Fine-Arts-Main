@@ -189,11 +189,29 @@ export default defineEventHandler(async (event) => {
       }
     })
 
+    // Resolve the gallery maintainer's display name (the counterparty for
+    // guest annotation threads — guests see "talking to <maintainer>")
+    let maintainerName: string | null = null
+    if (gallery.createdById) {
+      const maintainerRows = await db.select({
+        nextcloudUid: userAccounts.nextcloudUid,
+        accountData: ocAccounts.data,
+      }).from(userAccounts)
+        .leftJoin(ocAccounts, eq(userAccounts.nextcloudUid, ocAccounts.uid))
+        .where(eq(userAccounts.id, gallery.createdById))
+        .limit(1)
+      const m = maintainerRows[0]
+      if (m) {
+        maintainerName = (m.accountData ? getDisplayNameFromData(m.accountData) : undefined) || m.nextcloudUid || null
+      }
+    }
+
     return {
       id: gallery.id,
       name: gallery.name,
       description: gallery.description,
       createdById: gallery.createdById,
+      maintainerName,
       updatedById: gallery.updatedById,
       isActive: gallery.isActive,
       createdAt: gallery.createdAt.toISOString(),

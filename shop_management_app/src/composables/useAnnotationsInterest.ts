@@ -124,6 +124,7 @@ export function useAnnotationsInterest(): UseAnnotationsInterestReturn {
         claimIds: (row.claimIds || []) as number[],
         latestCreatedAt: row.latestCreatedAt || row.createdAt || new Date().toISOString(),
         createdAt: row.latestCreatedAt || row.createdAt || new Date().toISOString(),
+        lastAnnotationAt: row.lastAnnotationAt || null,
       }))
     } catch (err: any) {
       error.value = err.statusMessage || 'Failed to fetch activity'

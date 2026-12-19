@@ -88,6 +88,7 @@
             :image-id="effectiveImageId"
             :thread="selectedThread"
             :is-resolved="!!selectedThread.isResolved"
+            :counterparty-name="isGuest ? (maintainerName || undefined) : undefined"
             @update="handleThreadUpdate"
           />
         </template>
@@ -120,24 +121,33 @@
           </div>
 
           <!-- Thread list -->
-          <div v-else class="flex flex-col divide-y divide-gray-200 dark:divide-gray-700">
+          <div v-else class="flex flex-col">
             <button
               v-for="thread in sortedAnnotations"
               :key="thread.id"
               @click="selectedThread = thread"
               class="flex items-start gap-3 p-4 text-left hover:bg-gray-50 dark:hover:bg-gray-800 transition-colors w-full"
             >
-              <!-- Thread avatar -->
+              <!-- Thread avatar (counterparty initial for guests) -->
               <div class="w-10 h-10 rounded-full bg-blue-100 dark:bg-blue-900/30 flex items-center justify-center flex-shrink-0">
                 <span class="text-sm font-medium text-blue-600 dark:text-blue-400">
-                  {{ (thread.initialDisplayName || thread.initialUserName || '?').charAt(0).toUpperCase() }}
+                  {{ ((isGuest && maintainerName) ? maintainerName : (thread.initialDisplayName || thread.initialUserName || '?')).charAt(0).toUpperCase() }}
                 </span>
               </div>
               <!-- Thread info -->
               <div class="flex-1 min-w-0">
                 <div class="flex items-center justify-between gap-2">
                   <span class="text-sm font-medium text-gray-900 dark:text-gray-100 truncate">
-                    {{ thread.initialDisplayName || thread.initialUserName || 'Unknown' }}
+                    <!-- For guests, show the COUNTERPARTY (gallery maintainer) —
+                         threads always target the maintainer, and showing the
+                         guest their own name as "who is this thread with" is
+                         unhelpful. Admins/users still see the thread starter. -->
+                    <template v-if="isGuest && maintainerName">
+                      {{ maintainerName }}
+                    </template>
+                    <template v-else>
+                      {{ thread.initialDisplayName || thread.initialUserName || 'Unknown' }}
+                    </template>
                   </span>
                   <span v-if="thread.isResolved" class="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-medium bg-green-100 text-green-800 dark:bg-green-900/50 dark:text-green-300 flex-shrink-0">
                     resolved
@@ -163,6 +173,25 @@
                 <polyline points="9 18 15 12 9 6"/>
               </svg>
             </button>
+
+            <!-- Divider between existing threads and the new-thread composer -->
+            <div v-if="canCreateThread" class="border-t border-gray-200 dark:border-gray-700"></div>
+
+            <!-- New thread composer — available even when threads already exist -->
+            <div v-if="canCreateThread" class="p-4">
+              <form @submit.prevent="handleCreateAnnotation" class="flex flex-col gap-2">
+                <textarea
+                  v-model="newMessage"
+                  class="w-full rounded-lg p-3 border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-800 text-gray-900 dark:text-gray-100 font-sans resize-y focus:outline-none focus:ring-2 focus:ring-blue-500 focus:ring-opacity-20"
+                  placeholder="Start a new discussion on this image..."
+                  rows="3"
+                ></textarea>
+                <button type="submit" class="self-end px-4 py-2 bg-blue-500 hover:bg-blue-600 text-white rounded-lg disabled:opacity-50 disabled:cursor-not-allowed transition-colors font-medium text-sm" :disabled="!newMessage.trim() || loading">
+                  Start Discussion
+                </button>
+              </form>
+            </div>
+            <div class="border-t border-gray-200 dark:border-gray-700"></div>
           </div>
         </template>
       </div>
@@ -211,6 +240,11 @@ watch(annotations, (list) => {
 
 const newMessage = ref('')
 const selectedThread = ref<any | null>(null)
+
+// Can the current user start a NEW thread on this image?
+// Guests need a company assignment (same rule as the empty-state composer);
+// admins/users can always create threads.
+const canCreateThread = computed(() => !isGuest.value || userCompanies.value.length > 0)
 
 // Effective gallery/image context.
 // Guest flow: comes from props. Admin modal flow: the panel is bootstrapped
@@ -267,6 +301,21 @@ const userCompanies = ref<Array<{ id: number; name: string }>>([])
 const showGlobalNotice = ref(false)
 const authReady = ref(false)
 
+// Counterparty (gallery maintainer) display name — shown to guests in the
+// thread viewer so they know WHO they are talking to. Threads always target
+// the gallery maintainer, so this is resolved once per gallery.
+const maintainerName = ref<string | null>(null)
+
+async function loadMaintainerName(galleryId: number) {
+  if (!galleryId) return
+  try {
+    const gallery = await $fetch<any>(`/api/galleries/${galleryId}`)
+    maintainerName.value = gallery?.maintainerName || null
+  } catch (e: any) {
+    console.error('[AnnotationPanel] Load maintainer name error:', e)
+  }
+}
+
 async function loadUserCompanies() {
   if (!isGuest.value) {
     return
@@ -288,6 +337,10 @@ watch(() => props.isOpen, async (isOpen) => {
     await fetchAnnotations()
     // Resolve the gallery/image context (props or derived from the threads)
     syncImageContext()
+    // Resolve the counterparty (gallery maintainer) for the thread viewer
+    if (effectiveGalleryId.value) {
+      void loadMaintainerName(effectiveGalleryId.value)
+    }
     // Admin/my-activity modal flow (bootstrapped from an annotation): open
     // the bootstrapped thread directly (mirrors the guest flow — the row the
     // user clicked represents this thread). The thread LIST is still reachable
