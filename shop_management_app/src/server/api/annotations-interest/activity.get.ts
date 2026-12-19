@@ -18,6 +18,8 @@ export default defineEventHandler(async (event) => {
   const guestId = query.guestId ? parseInt(String(query.guestId), 10) : 0
   const search = query.search ? String(query.search) : ''
   const hasAnnotationsParam = query.hasAnnotations
+  // Thread resolution filter: 'false' (default) = active only, 'true' = archive only
+  const resolvedFilter = query.resolved !== undefined ? String(query.resolved) === 'true' : false
 
   // Build the WHERE clause with drizzle sql`` fragments so every value is
   // parameter-bound (no string interpolation of user input). Fragments compose
@@ -31,25 +33,29 @@ export default defineEventHandler(async (event) => {
     ? sql.join(whereParts, sql` AND `)
     : sql.raw('1=1')
 
-  // Fetch likes
-  const likesRaw = await db.execute(sql`
-    SELECT l.id, l.gallery_id, l.file_id, l.user_id, g.name AS gallery,
-           fc.name AS filename, '/api/files/preview-proxy/' || l.file_id || '?x=64&y=64' AS thumb,
-           la.nextcloud_uid, la.nextcloud_uid AS display, l.created_at
-    FROM bre_likes l JOIN bre_galleries g ON l.gallery_id = g.id
-    JOIN bre_user_accounts la ON l.user_id = la.id
-    LEFT JOIN oc_filecache fc ON l.file_id = fc.fileid WHERE ${whereClause} ORDER BY l.created_at DESC LIMIT 500
-  `)
+  // Fetch likes — skipped in archive mode (archive is annotations-only)
+  const likesRaw = resolvedFilter
+    ? { rows: [] as any[] }
+    : await db.execute(sql`
+      SELECT l.id, l.gallery_id, l.file_id, l.user_id, g.name AS gallery,
+             fc.name AS filename, '/api/files/preview-proxy/' || l.file_id || '?x=64&y=64' AS thumb,
+             la.nextcloud_uid, la.nextcloud_uid AS display, l.created_at
+      FROM bre_likes l JOIN bre_galleries g ON l.gallery_id = g.id
+      JOIN bre_user_accounts la ON l.user_id = la.id
+      LEFT JOIN oc_filecache fc ON l.file_id = fc.fileid WHERE ${whereClause} ORDER BY l.created_at DESC LIMIT 500
+    `)
 
-  // Fetch claims (include claim id so the admin can resolve claim status)
-  const claimsRaw = await db.execute(sql`
-    SELECT c.id AS claim_id, c.gallery_id, c.file_id, c.user_id, g.name AS gallery,
-           fc.name AS filename, '/api/files/preview-proxy/' || c.file_id || '?x=64&y=64' AS thumb,
-           la.nextcloud_uid, la.nextcloud_uid AS display, c.status, c.created_at
-    FROM bre_claims c JOIN bre_galleries g ON c.gallery_id = g.id
-    JOIN bre_user_accounts la ON c.user_id = la.id
-    LEFT JOIN oc_filecache fc ON c.file_id = fc.fileid WHERE ${whereClause} ORDER BY c.created_at DESC LIMIT 500
-  `)
+  // Fetch claims — skipped in archive mode (archive is annotations-only)
+  const claimsRaw = resolvedFilter
+    ? { rows: [] as any[] }
+    : await db.execute(sql`
+      SELECT c.id AS claim_id, c.gallery_id, c.file_id, c.user_id, g.name AS gallery,
+             fc.name AS filename, '/api/files/preview-proxy/' || c.file_id || '?x=64&y=64' AS thumb,
+             la.nextcloud_uid, la.nextcloud_uid AS display, c.status, c.created_at
+      FROM bre_claims c JOIN bre_galleries g ON c.gallery_id = g.id
+      JOIN bre_user_accounts la ON c.user_id = la.id
+      LEFT JOIN oc_filecache fc ON c.file_id = fc.fileid WHERE ${whereClause} ORDER BY c.created_at DESC LIMIT 500
+    `)
 
   // Fetch annotations with per-thread message counts and read-state-based unanswered counts.
   // "Unanswered" = messages from OTHER users posted AFTER the viewer's last read of the thread
@@ -71,7 +77,9 @@ export default defineEventHandler(async (event) => {
                   '1970-01-01'::timestamp)) AS unread_count
     FROM bre_annotations a JOIN bre_galleries g ON a.gallery_id = g.id
     JOIN bre_user_accounts la ON a.user_id = la.id
-    LEFT JOIN oc_filecache fc ON a.file_id = fc.fileid WHERE ${whereClause} ORDER BY a.created_at DESC LIMIT 500
+    LEFT JOIN oc_filecache fc ON a.file_id = fc.fileid
+    WHERE ${whereClause} AND a.is_resolved = ${resolvedFilter}
+    ORDER BY a.created_at DESC LIMIT 500
   `)
 
   // Resolve company names once per user involved in the activity feed —

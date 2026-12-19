@@ -75,10 +75,19 @@
 
         <!-- Thread detail view -->
         <template v-else-if="selectedThread">
+          <!-- Resolved banner -->
+          <div v-if="selectedThread.isResolved" class="flex items-center gap-2 p-3 bg-green-50 dark:bg-green-900/20 border-b border-green-200 dark:border-green-800">
+            <svg class="w-4 h-4 text-green-600 dark:text-green-400 flex-shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/>
+              <polyline points="22 4 12 14.01 9 11.01"/>
+            </svg>
+            <span class="text-xs text-green-700 dark:text-green-300 font-medium">This thread has been resolved and is now read-only.</span>
+          </div>
           <AnnotationThread
             :gallery-id="effectiveGalleryId"
             :image-id="effectiveImageId"
             :thread="selectedThread"
+            :is-resolved="!!selectedThread.isResolved"
             @update="handleThreadUpdate"
           />
         </template>
@@ -130,7 +139,10 @@
                   <span class="text-sm font-medium text-gray-900 dark:text-gray-100 truncate">
                     {{ thread.initialDisplayName || thread.initialUserName || 'Unknown' }}
                   </span>
-                  <span v-if="thread.hasUnanswered" class="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-medium bg-blue-100 text-blue-800 dark:bg-blue-900/50 dark:text-blue-300 flex-shrink-0">
+                  <span v-if="thread.isResolved" class="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-medium bg-green-100 text-green-800 dark:bg-green-900/50 dark:text-green-300 flex-shrink-0">
+                    resolved
+                  </span>
+                  <span v-else-if="thread.hasUnanswered" class="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-medium bg-blue-100 text-blue-800 dark:bg-blue-900/50 dark:text-blue-300 flex-shrink-0">
                     new
                   </span>
                 </div>
@@ -242,7 +254,7 @@ const sortedAnnotations = computed(() => {
 })
 
 // Thread-level SSE for real-time updates (getter function so the ID is read at connect time)
-const { lastMessage, lastDeleted, connect, disconnect } = useAnnotationEvents(() => selectedThread.value?.id || 0)
+const { lastMessage, lastDeleted, lastResolved, connect, disconnect } = useAnnotationEvents(() => selectedThread.value?.id || 0)
 
 // Gallery-level SSE for badge updates while on the thread list view
 // (uses the effective ids so the admin modal flow — which has no gallery/image
@@ -393,6 +405,23 @@ watch(lastDeleted, (event) => {
       messageCount: thread.messageCount,
       lastMessageAt: thread.lastMessageAt,
     }
+  }
+})
+
+// React to thread resolution (someone resolved this thread — freeze the view)
+watch(lastResolved, (event) => {
+  if (!event) return
+  const annotationId = event.annotationId
+  if (!selectedThread.value || selectedThread.value.id !== annotationId) return
+
+  // Mark the currently-open thread as resolved (banner + disabled input)
+  selectedThread.value.isResolved = true
+  selectedThread.value.resolvedAt = event.resolvedAt || new Date().toISOString()
+
+  // Sync the list-view entry
+  const listIdx = annotations.value.findIndex((t: any) => t.id === annotationId)
+  if (listIdx !== -1) {
+    annotations.value[listIdx] = { ...annotations.value[listIdx], isResolved: true }
   }
 })
 

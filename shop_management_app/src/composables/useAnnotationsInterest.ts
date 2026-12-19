@@ -13,6 +13,7 @@ export interface UseAnnotationsInterestReturn {
     type: 'all' | 'like' | 'claim' | 'annotation'
     hasAnnotations: boolean | null
     unansweredOnly: boolean
+    showResolved: boolean
   }>
   stats: {
     totalLikes: ComputedRef<number>
@@ -42,6 +43,7 @@ export function useAnnotationsInterest(): UseAnnotationsInterestReturn {
     type: 'all' as 'all' | 'like' | 'claim' | 'annotation',
     hasAnnotations: null as boolean | null,
     unansweredOnly: false,
+    showResolved: false,
   })
 
   // Stats computed properties — count rows that contain the respective types/statuses
@@ -82,6 +84,8 @@ export function useAnnotationsInterest(): UseAnnotationsInterestReturn {
         type: filters.value.type,
         status: filters.value.status,
         unansweredOnly: String(filters.value.unansweredOnly),
+        // 'false' (default) = active threads only; 'true' = archived/resolved only
+        resolved: String(filters.value.showResolved),
       }
 
       if (filters.value.galleryId) {

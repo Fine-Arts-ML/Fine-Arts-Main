@@ -45,6 +45,11 @@ export default defineEventHandler(async (event) => {
 
     const annotation = annotationResult[0]
 
+    // Resolved threads are frozen — no edits
+    if (annotation.isResolved) {
+      throw createError({ statusCode: 403, statusMessage: 'This thread is resolved and no longer accepts edits' })
+    }
+
     // Check ownership
     if (annotation.userId !== user.id && user.role !== 'admin') {
       throw createError({ statusCode: 403, statusMessage: 'You can only edit your own annotations' })

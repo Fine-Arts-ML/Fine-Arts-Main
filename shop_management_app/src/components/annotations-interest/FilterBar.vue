@@ -1,7 +1,7 @@
 <!-- Filter Bar for Annotations & Interest Dashboard -->
 <template>
   <div class="bg-muted/50 border border-border rounded-lg p-4 mb-6">
-    <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 mb-4">
+    <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-2 mb-2">
       <!-- Gallery Filter -->
       <div>
         <label class="block text-xs font-medium text-muted-foreground mb-1">Gallery</label>
@@ -83,11 +83,7 @@
           <option value="declined">Declined</option>
         </select>
       </div>
-    </div>
-
-    <!-- Second row: Annotations filter, Unanswered checkbox, Buttons -->
-    <div class="flex flex-wrap items-center gap-4">
-      <!-- Annotations Filter -->
+       <!-- Annotations Filter -->
       <div>
         <label class="block text-xs font-medium text-muted-foreground mb-1">Annotations</label>
         <select
@@ -103,8 +99,9 @@
       </div>
 
 
-   
-
+    </div>
+    <!-- Second row: Annotations filter, Unanswered checkbox, Buttons -->
+    <div class="flex flex-wrap gap-2">
       <!-- Buttons -->
       <div class="flex items-center gap-2 ml-auto">
         <button

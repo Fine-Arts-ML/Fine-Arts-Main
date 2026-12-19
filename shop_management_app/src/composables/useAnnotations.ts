@@ -9,6 +9,7 @@ export interface UseAnnotationsReturn {
   createAnnotation: (message: string) => Promise<AnnotationThread>
   addMessage: (annotationId: number, message: string) => Promise<AnnotationMessageWithUser>
   deleteMessage: (annotationId: number, messageId: number) => Promise<void>
+  resolveAnnotation: (annotationId: number) => Promise<void>
   editAnnotation: (annotationId: number, message: string) => Promise<AnnotationThread>
   editMessage: (annotationId: number, messageId: number, message: string) => Promise<AnnotationMessageWithUser>
   isEditable: (item: { createdAt: string }) => boolean
@@ -188,6 +189,30 @@ export function useAnnotations(galleryId: Ref<number>, imageId: Ref<number>, boo
     }
   }
 
+  async function resolveAnnotation(annotationId: number): Promise<void> {
+    loading.value = true
+    error.value = null
+
+    try {
+      await $fetch(
+        `/api/annotations/${annotationId}/resolve`,
+        { method: 'POST' }
+      )
+
+      // Update local state — mark the thread as resolved
+      const thread = annotations.value.find(a => a.id === annotationId)
+      if (thread) {
+        thread.isResolved = true
+        thread.resolvedAt = new Date().toISOString()
+      }
+    } catch (err: any) {
+      error.value = err.statusMessage || 'Failed to resolve thread'
+      throw err
+    } finally {
+      loading.value = false
+    }
+  }
+
   async function editMessage(annotationId: number, messageId: number, message: string): Promise<AnnotationMessageWithUser> {
     loading.value = true
     error.value = null
@@ -251,6 +276,7 @@ export function useAnnotations(galleryId: Ref<number>, imageId: Ref<number>, boo
     createAnnotation,
     addMessage,
     deleteMessage,
+    resolveAnnotation,
     editAnnotation,
     editMessage,
     isEditable,

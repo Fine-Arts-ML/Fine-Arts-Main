@@ -47,6 +47,16 @@ export default defineEventHandler(async (event) => {
 
     const msg = messageResult[0]
 
+    // Resolved threads are frozen — no edits
+    const parentAnnotation = await db
+      .select({ isResolved: annotations.isResolved })
+      .from(annotations)
+      .where(eq(annotations.id, msg.annotationId))
+      .limit(1)
+    if (parentAnnotation[0]?.isResolved) {
+      throw createError({ statusCode: 403, statusMessage: 'This thread is resolved and no longer accepts edits' })
+    }
+
     // Check ownership — NO admin exception (licensing discussions must not be
     // alterable by anyone but the author)
     if (msg.userId !== user.id) {

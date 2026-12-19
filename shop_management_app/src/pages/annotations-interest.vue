@@ -18,6 +18,28 @@
     </div>
 
 
+    <!-- Active / Archive toggle -->
+    <div class="flex items-center gap-1 mb-4 border-b border-border">
+      <button
+        @click="toggleView(false)"
+        class="px-3 py-2 text-sm font-medium border-b-2 -mb-px transition-colors"
+        :class="!interest.filters.value.showResolved
+          ? 'border-blue-500 text-blue-600 dark:text-blue-400'
+          : 'border-transparent text-muted-foreground hover:text-foreground'"
+      >
+        Active
+      </button>
+      <button
+        @click="toggleView(true)"
+        class="px-3 py-2 text-sm font-medium border-b-2 -mb-px transition-colors"
+        :class="interest.filters.value.showResolved
+          ? 'border-blue-500 text-blue-600 dark:text-blue-400'
+          : 'border-transparent text-muted-foreground hover:text-foreground'"
+      >
+        Archived Annotations
+      </button>
+    </div>
+
     <!-- Filter Bar -->
     <FilterBar
       :filters="filters"
@@ -181,6 +203,11 @@ const selectedAnnotation = ref<ActivityItem | null>(null)
 function openReplyModal(activity: ActivityItem) {
   selectedAnnotation.value = activity
   showReplyModal.value = true
+}
+
+function toggleView(showResolved: boolean) {
+  interest.filters.value.showResolved = showResolved
+  interest.fetchActivity()
 }
 
 async function handleReset() {

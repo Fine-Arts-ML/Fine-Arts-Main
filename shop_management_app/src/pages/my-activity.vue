@@ -84,7 +84,7 @@
         </select>
       </div>
 
-      <div v-if="activeTab === 'messages'">
+      <div v-if="activeTab === 'messages'" class="flex items-end gap-3">
         <label class="flex items-center gap-2 h-10 px-3 bg-background border border-input rounded-md text-sm cursor-pointer">
           <input
             type="checkbox"
@@ -118,6 +118,14 @@
       :loading="loading"
       @open="openThread"
     />
+    <!-- Archived threads (read-only, muted styling) -->
+    <MessageFeed
+      v-show="activeTab === 'archived'"
+      :threads="archivedMessages"
+      :loading="loading"
+      :muted="true"
+      @open="openThread"
+    />
     <ClaimsList v-show="activeTab === 'claims'" :claims="claims" />
     <LikesGrid v-show="activeTab === 'likes'" :likes="likes" />
 
@@ -146,7 +154,7 @@
 
 <script setup lang="ts">
 import { ref, computed, onMounted, onUnmounted, watch } from 'vue'
-import { RefreshCw, MessageSquare, BadgeCheck, Heart, AlertCircle } from 'lucide-vue-next'
+import { RefreshCw, MessageSquare, BadgeCheck, Heart, Archive, AlertCircle } from 'lucide-vue-next'
 import { useAuth } from '@/composables/useAuth'
 import { useMyActivity, type MyMessageThread } from '@/composables/useMyActivity'
 import { useDashboardEvents } from '@/composables/useDashboardEvents'
@@ -173,7 +181,23 @@ const messages = computed(() => activity.messages.value)
 const claims = computed(() => activity.claims.value)
 const likes = computed(() => activity.likes.value)
 
-const activeTab = ref<'messages' | 'claims' | 'likes'>('messages')
+// Archived (resolved) threads — fetched separately when the tab is opened
+const archivedMessages = ref<MyMessageThread[]>([])
+const archivedLoading = ref(false)
+async function fetchArchived() {
+  archivedLoading.value = true
+  try {
+    const params: Record<string, string | number> = { resolved: 'true' }
+    if (activity.filters.value.galleryId) params.galleryId = activity.filters.value.galleryId
+    archivedMessages.value = await $fetch<MyMessageThread[]>('/api/my-activity/messages', { params })
+  } catch (e) {
+    console.error('[my-activity] Failed to fetch archived messages:', e)
+  } finally {
+    archivedLoading.value = false
+  }
+}
+
+const activeTab = ref<'messages' | 'claims' | 'likes' | 'archived'>('messages')
 
 const tabs = computed(() => [
   {
@@ -192,6 +216,11 @@ const tabs = computed(() => [
     label: 'My likes',
     icon: Heart,
     count: activity.likes.value.length,
+  },
+  {
+    id: 'archived' as const,
+    label: 'Archived',
+    icon: Archive,
   },
 ])
 
@@ -233,6 +262,11 @@ const { connect: connectEvents, disconnect: disconnectEvents } = useDashboardEve
       activity.applyMessageDeleted(event)
       return
     }
+    if (event.type === 'thread_resolved') {
+      // Remove the resolved thread from the active chat list
+      activity.applyThreadResolved(event.annotationId)
+      return
+    }
     activity.applyUnreadCount(event.annotationId, event.unreadCount)
   },
   '/api/my-activity/events'
@@ -253,6 +287,13 @@ async function handleUnreadOnlyChange(e: Event) {
   activity.filters.value.unreadOnly = (e.target as HTMLInputElement).checked
   await activity.fetchMessages()
 }
+
+// Fetch archived threads when the Archived tab is selected
+watch(activeTab, (tab) => {
+  if (tab === 'archived') {
+    void fetchArchived()
+  }
+})
 
 async function handleClaimStatusChange(e: Event) {
   activity.filters.value.claimStatus = (e.target as HTMLSelectElement).value as any

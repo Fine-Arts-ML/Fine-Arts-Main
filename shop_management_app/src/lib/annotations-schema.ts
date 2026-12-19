@@ -62,6 +62,10 @@ export const annotations = pgTable('bre_annotations', {
   companyId: integer('company_id').references(() => companies.id, { onDelete: 'set null' }),
   isEdited: boolean('is_edited').notNull().default(false),
   editedAt: timestamp('edited_at'),
+  // Thread resolution (migration 010): resolved threads are frozen and archived
+  isResolved: boolean('is_resolved').notNull().default(false),
+  resolvedAt: timestamp('resolved_at'),
+  resolvedBy: integer('resolved_by').references(() => userAccounts.id),
   createdAt: timestamp('created_at').notNull().defaultNow(),
   updatedAt: timestamp('updated_at').notNull().defaultNow(),
 })
@@ -127,6 +131,9 @@ export interface AnnotationThread {
   initialMessage: string
   isEdited: boolean
   editedAt: string | null
+  isResolved: boolean
+  resolvedAt: string | null
+  resolvedBy: number | null
   lastMessageAt: string
   messageCount: number
   hasUnanswered: boolean

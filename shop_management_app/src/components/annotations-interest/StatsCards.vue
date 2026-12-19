@@ -1,7 +1,7 @@
 <!-- Stats Table for Annotations & Interest Dashboard -->
 <template>
   <div class="bg-card border border-border rounded-lg p-3 mb-4">
-    <div class="grid grid-cols-3 gap-3">
+    <div class="grid grid-cols-5 gap-3">
       <!-- Likes -->
       <div class="flex flex-col">
         <span class="text-xs text-muted-foreground font-medium">Likes</span>

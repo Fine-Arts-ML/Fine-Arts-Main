@@ -24,7 +24,8 @@
         v-for="thread in threads"
         :key="thread.annotationId"
         @click="$emit('open', thread)"
-        class="w-full flex items-start gap-3 p-4 text-left hover:bg-muted/50 transition-colors"
+        class="w-full flex items-start gap-3 p-4 text-left transition-colors"
+        :class="props.muted ? 'opacity-60 hover:opacity-80' : 'hover:bg-muted/50'"
       >
         <!-- Thumbnail -->
         <img
@@ -83,7 +84,7 @@
     <!-- Footer -->
     <div v-if="threads.length > 0" class="border-t border-border px-4 py-3 bg-muted/30">
       <span class="text-xs text-muted-foreground">
-        Showing {{ threads.length }} conversation{{ threads.length !== 1 ? 's' : '' }}
+        {{ props.muted ? 'Archived' : 'Showing' }} {{ threads.length }} conversation{{ threads.length !== 1 ? 's' : '' }}
       </span>
     </div>
   </div>
@@ -96,9 +97,14 @@ import type { MyMessageThread } from '@/composables/useMyActivity'
 interface Props {
   threads: MyMessageThread[]
   loading?: boolean
+  /** Muted read-only styling for the archived threads view */
+  muted?: boolean
 }
 
-defineProps<Props>()
+const props = withDefaults(defineProps<Props>(), {
+  loading: false,
+  muted: false,
+})
 
 defineEmits<{
   open: [thread: MyMessageThread]

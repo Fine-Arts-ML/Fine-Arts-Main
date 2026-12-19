@@ -40,7 +40,12 @@ export default defineEventHandler(async (event) => {
     }
 
     const annotation = annotationResult[0]
-    
+
+    // Resolved threads are frozen — no new messages
+    if (annotation.isResolved) {
+      throw createError({ statusCode: 403, statusMessage: 'This thread is resolved and no longer accepts messages' })
+    }
+
     // Check user has access to this gallery
     const hasAccess = await checkGalleryAccess(event, annotation.galleryId, user)
     if (!hasAccess) {

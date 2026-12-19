@@ -21,6 +21,10 @@ export default defineEventHandler(async (event) => {
       throw createError({ statusCode: 400, statusMessage: 'Invalid gallery or image ID' })
     }
 
+    // Thread resolution filter: 'false' (default) = active only, 'true' = archive only, 'all' = both
+    const query = getQuery(event)
+    const resolvedParam = query.resolved !== undefined ? String(query.resolved) : 'false'
+
     // Check user has access to this gallery
     const hasAccess = await checkGalleryAccess(event, galleryId, user)
     if (!hasAccess) {
@@ -34,6 +38,14 @@ export default defineEventHandler(async (event) => {
       eq(annotations.galleryId, galleryId),
       eq(annotations.fileId, BigInt(imageId)),
     ]
+
+    // Apply resolved filter
+    if (resolvedParam === 'true') {
+      threadWhereConditions.push(eq(annotations.isResolved, true))
+    } else if (resolvedParam === 'false') {
+      threadWhereConditions.push(eq(annotations.isResolved, false))
+    }
+    // 'all' = no filter (both active and resolved)
 
     if (user.role === 'guest') {
       // For guests, fetch their company IDs and filter
@@ -69,6 +81,9 @@ export default defineEventHandler(async (event) => {
         displayName: userAccounts.nextcloudUid,
         isEdited: annotations.isEdited,
         editedAt: annotations.editedAt,
+        isResolved: annotations.isResolved,
+        resolvedAt: annotations.resolvedAt,
+        resolvedBy: annotations.resolvedBy,
         createdAt: annotations.createdAt,
       })
       .from(annotations)
@@ -135,6 +150,9 @@ export default defineEventHandler(async (event) => {
         initialMessage: messages[0]?.message || '',
         isEdited: thread.isEdited,
         editedAt: thread.editedAt,
+        isResolved: thread.isResolved,
+        resolvedAt: thread.resolvedAt ? new Date(thread.resolvedAt).toISOString() : null,
+        resolvedBy: thread.resolvedBy ? Number(thread.resolvedBy) : null,
         lastMessageAt: messages.length > 0 ? messages[messages.length - 1].createdAt : thread.createdAt,
         messageCount: messages.length,
         hasUnanswered,

@@ -2,7 +2,7 @@
 // Returns the counts shown in the stat strip: likes, claim statuses, unread
 // messages and participating threads. Scoped strictly to the calling viewer.
 import { db } from '~/lib/db'
-import { likes, claims } from '~/lib/annotations-schema'
+import { likes, claims, annotations } from '~/lib/annotations-schema'
 import {
   getAccessibleGalleryIds,
   filterByGalleryAccess,
@@ -11,7 +11,7 @@ import {
   chunk,
   type Viewer,
 } from '~/server/utils/guestScope'
-import { eq } from 'drizzle-orm'
+import { eq, inArray } from 'drizzle-orm'
 
 export default defineEventHandler(async (event) => {
   try {
@@ -50,12 +50,27 @@ export default defineEventHandler(async (event) => {
     const claimedClaims = myClaims.filter((c) => c.status === 'claimed').length
     const declinedClaims = myClaims.filter((c) => c.status === 'declined').length
 
-    // --- Annotation threads ---
-    const annotationIds = await getParticipatedAnnotationIds(user)
-    const threads = annotationIds.length
+    // --- Annotation threads (active only — resolved threads are archived) ---
+    const allAnnotationIds = await getParticipatedAnnotationIds(user)
+
+    // Split into active vs resolved
+    const activeIds: number[] = []
+    let resolvedCount = 0
+    for (const group of chunk(allAnnotationIds)) {
+      const rows = await db
+        .select({ id: annotations.id, isResolved: annotations.isResolved })
+        .from(annotations)
+        .where(inArray(annotations.id, group.map(Number)))
+      for (const r of rows) {
+        if (r.isResolved) resolvedCount++
+        else activeIds.push(Number(r.id))
+      }
+    }
+
+    const threads = activeIds.length
 
     let unreadMessages = 0
-    for (const group of chunk(annotationIds)) {
+    for (const group of chunk(activeIds)) {
       unreadMessages += await computeTotalUnread(user.id, group)
     }
 
@@ -66,6 +81,7 @@ export default defineEventHandler(async (event) => {
       declinedClaims,
       unreadMessages,
       threads,
+      resolvedThreads: resolvedCount,
     }
   } catch (error: any) {
     if (error.statusCode) throw error

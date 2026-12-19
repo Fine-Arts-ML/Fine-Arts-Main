@@ -26,6 +26,8 @@ export default defineEventHandler(async (event) => {
     const query = getQuery(event)
     const unreadOnly = String(query.unreadOnly || '') === 'true'
     const galleryIdFilter = query.galleryId ? parseInt(String(query.galleryId), 10) : 0
+    // Thread resolution filter: 'false' (default) = active only, 'true' = archive only
+    const resolvedFilter = query.resolved !== undefined ? String(query.resolved) === 'true' : false
 
     const accessibleGalleryIds = await getAccessibleGalleryIds(user)
     if (accessibleGalleryIds !== null && accessibleGalleryIds.length === 0) {
@@ -38,7 +40,7 @@ export default defineEventHandler(async (event) => {
 
     const rows: any[] = []
     for (const group of chunk(annotationIds)) {
-      const conditions = [inArray(annotations.id, group.map(Number))]
+      const conditions = [inArray(annotations.id, group.map(Number)), eq(annotations.isResolved, resolvedFilter)]
       if (galleryIdFilter > 0) {
         conditions.push(eq(annotations.galleryId, galleryIdFilter))
       }

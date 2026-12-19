@@ -102,6 +102,8 @@ export function useMyActivity() {
       const params: Record<string, string | number> = {}
       if (filters.value.galleryId) params.galleryId = filters.value.galleryId
       if (filters.value.unreadOnly) params.unreadOnly = 'true'
+      // Active threads only — archived threads are fetched separately via the
+      // Archived tab (resolved=true param)
 
       const result = await $fetch<MyMessageThread[]>('/api/my-activity/messages', { params })
       messages.value = result
@@ -244,6 +246,29 @@ export function useMyActivity() {
     // corrected by the authoritative annotation_unread_delta push.
   }
 
+  /**
+   * Apply a `thread_resolved` event: remove the resolved thread's row from
+   * the active chat list (it moves to the archive). If the row aggregates
+   * multiple threads and only one was resolved, refetch to get the updated
+   * aggregation.
+   */
+  function applyThreadResolved(annotationId: number): void {
+    const idx = messages.value.findIndex(
+      (m) => m.annotationId === annotationId || (m.annotationIds || []).includes(annotationId)
+    )
+    if (idx === -1) return
+
+    const row = messages.value[idx]!
+    if (row.threadCount > 1) {
+      // Aggregated row — refetch to recompute the group without the resolved thread
+      void fetchMessages()
+    } else {
+      // Single-thread row — remove it
+      messages.value.splice(idx, 1)
+      summary.value.threads = Math.max(0, summary.value.threads - 1)
+    }
+  }
+
   return {
     summary,
     messages,
@@ -262,5 +287,6 @@ export function useMyActivity() {
     applyUnreadCount,
     applyNewMessage,
     applyMessageDeleted,
+    applyThreadResolved,
   }
 }

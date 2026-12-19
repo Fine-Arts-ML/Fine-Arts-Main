@@ -53,6 +53,30 @@ export default defineEventHandler(async (event) => {
 
     const msg = messageResult[0]
 
+    // Load the parent annotation (needed for resolved check + access checks + SSE targeting)
+    const annotationResult = await db
+      .select({
+        id: annotations.id,
+        galleryId: annotations.galleryId,
+        fileId: annotations.fileId,
+        userId: annotations.userId,
+        isResolved: annotations.isResolved,
+      })
+      .from(annotations)
+      .where(eq(annotations.id, annotationId))
+      .limit(1)
+
+    if (!annotationResult[0]) {
+      throw createError({ statusCode: 404, statusMessage: 'Annotation not found' })
+    }
+
+    const annotation = annotationResult[0]
+
+    // Resolved threads are frozen — no deletes
+    if (annotation.isResolved) {
+      throw createError({ statusCode: 403, statusMessage: 'This thread is resolved and no longer accepts deletions' })
+    }
+
     // Check ownership — NO admin exception (licensing discussions must not be
     // alterable by anyone but the author)
     if (msg.userId !== user.id) {
@@ -67,24 +91,6 @@ export default defineEventHandler(async (event) => {
     if (minutesElapsed > 2) {
       throw createError({ statusCode: 403, statusMessage: 'Messages can only be deleted within 2 minutes of creation' })
     }
-
-    // Load the parent annotation (needed for access checks + SSE targeting)
-    const annotationResult = await db
-      .select({
-        id: annotations.id,
-        galleryId: annotations.galleryId,
-        fileId: annotations.fileId,
-        userId: annotations.userId,
-      })
-      .from(annotations)
-      .where(eq(annotations.id, annotationId))
-      .limit(1)
-
-    if (!annotationResult[0]) {
-      throw createError({ statusCode: 404, statusMessage: 'Annotation not found' })
-    }
-
-    const annotation = annotationResult[0]
 
     // Thread-starter guard: the initial message backs the thread header
     // (initialMessage) and is rendered separately — deleting it would orphan

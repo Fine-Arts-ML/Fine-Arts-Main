@@ -3,9 +3,27 @@
   <div class="annotation-thread flex flex-col h-full">
     <!-- Thread header -->
     <div class="px-4 py-3 border-b border-border bg-muted">
-      <h4 class="text-sm font-semibold text-foreground truncate">
-        {{ thread.initialMessage.substring(0, 50) }}{{ thread.initialMessage.length > 50 ? '...' : '' }}
-      </h4>
+      <div class="flex items-start justify-between gap-2">
+        <h4 class="text-sm font-semibold text-foreground truncate">
+          {{ thread.initialMessage.substring(0, 50) }}{{ thread.initialMessage.length > 50 ? '...' : '' }}
+        </h4>
+        <!-- Resolve action (only for active threads, owner or admin/user) -->
+        <button
+          v-if="!isResolved && canResolve"
+          @click="confirmResolve"
+          class="flex-shrink-0 inline-flex items-center gap-1 px-2 py-1 rounded text-[10px] font-medium bg-green-100 text-green-800 dark:bg-green-900/30 dark:text-green-300 hover:bg-green-200 dark:hover:bg-green-900/50 transition-colors"
+          title="Mark this thread as resolved (permanent)"
+        >
+          <svg class="w-3 h-3" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/>
+            <polyline points="22 4 12 14.01 9 11.01"/>
+          </svg>
+          Resolve
+        </button>
+        <span v-else-if="isResolved" class="flex-shrink-0 inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-medium bg-green-100 text-green-800 dark:bg-green-900/50 dark:text-green-300">
+          resolved
+        </span>
+      </div>
       <div class="flex items-center gap-2 mt-1">
         <span class="text-xs text-muted-foreground">{{ thread.messageCount }} messages</span>
         <span v-if="thread.hasUnanswered" class="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-medium bg-primary/10 text-primary">
@@ -52,11 +70,15 @@
       </template>
     </div>
 
-    <!-- Message input for replies -->
+    <!-- Message input for replies (hidden when thread is resolved) -->
     <MessageInput
+      v-if="!isResolved"
       :loading="loading"
       @send="(text) => handleSendMessage(text)"
     />
+    <div v-else class="px-4 py-3 border-t border-border bg-muted/30 text-center">
+      <span class="text-xs text-muted-foreground italic">This thread is resolved — no further messages can be sent.</span>
+    </div>
   </div>
 </template>
 
@@ -70,6 +92,7 @@ import { useAuth } from '@/composables/useAuth'
 const props = defineProps<{
   galleryId: number
   imageId: number
+  isResolved?: boolean
   thread: {
     id: number
     initialUserId: number
@@ -98,10 +121,16 @@ const emit = defineEmits<{
 }>()
 
 const { user } = useAuth()
-const { addMessage, editMessage, deleteMessage, isEditable, isDeletable } = useAnnotations(
+const { addMessage, editMessage, deleteMessage, resolveAnnotation, isEditable, isDeletable } = useAnnotations(
   computed(() => props.galleryId),
   computed(() => props.imageId)
 )
+
+// Can this user resolve the thread? (creator or admin/user)
+const canResolve = computed(() => {
+  if (!user.value) return false
+  return user.value.id === props.thread.initialUserId || user.value.role === 'admin' || user.value.role === 'user'
+})
 
 // Exclude the initial message (thread starter) since it's rendered separately above.
 // Identify it by content match (userId + message text) rather than blindly slicing
@@ -224,6 +253,21 @@ async function handleDeleteMessage(messageId: number) {
     emit('update')
   } catch (err: any) {
     console.error('Failed to delete message:', err)
+  } finally {
+    loading.value = false
+  }
+}
+
+async function confirmResolve() {
+  if (!confirm('Mark this thread as resolved? This is permanent — the thread will be frozen and archived.')) {
+    return
+  }
+  try {
+    loading.value = true
+    await resolveAnnotation(props.thread.id)
+    emit('update')
+  } catch (err: any) {
+    console.error('Failed to resolve thread:', err)
   } finally {
     loading.value = false
   }
