@@ -6,7 +6,7 @@ import {
   // Sidebar section/menu icons (replacing emojis)
   Building2, Store, Folder, Link, BarChart3,
   GalleryVertical, ClipboardList, Tag, ScanLine,
-  PenTool, CheckSquare, RotateCw, Brain, FolderOpen, Users, MessageSquare,
+  PenTool, CheckSquare, RotateCw, Brain, FolderOpen, Users, MessageSquare, Server,
   // Guest sidebar icons
   Loader2, EyeOff, Activity,
 } from 'lucide-vue-next'
@@ -503,6 +503,17 @@ async function handleLogout() {
                 v-show="sectionState.settings"
                 class="mt-1 ml-1 space-y-0.5 overflow-hidden"
               >
+                <li>
+                  <NuxtLink
+                    to="/settings/app/ai"
+                    class="flex items-center gap-3 px-3 py-2 rounded-md transition-colors"
+                    active-class="bg-blue-100 dark:bg-blue-900/20 text-blue-700 dark:text-blue-300"
+                    inactive-class="text-gray-600 dark:text-gray-400 hover:bg-gray-50 dark:hover:bg-gray-700/50"
+                  >
+                    <Server class="w-4 h-4 opacity-80" />
+                    <span class="text-sm font-normal">AI Settings</span>
+                  </NuxtLink>
+                </li>
                 <li>
                   <NuxtLink
                     to="/settings/app/rag"

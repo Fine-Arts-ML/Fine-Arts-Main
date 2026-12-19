@@ -2,7 +2,7 @@
 import { computed, onMounted } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useAuth } from '~/composables/useAuth'
-import { Lock, Settings2, Brain, FolderOpen, Users, Building2 } from 'lucide-vue-next'
+import { Lock, Settings2, Brain, FolderOpen, Users, Building2, Server } from 'lucide-vue-next'
 
 const route = useRoute()
 const router = useRouter()
@@ -19,6 +19,11 @@ useHead({
 
 // Sub-menu items
 const subMenus = [
+  {
+    label: 'AI Settings',
+    to: '/settings/app/ai',
+    icon: Server,
+  },
   {
     label: 'RAG Search',
     to: '/settings/app/rag',

@@ -1,16 +1,16 @@
 /**
  * Available Models API
  * Fetches available models from the OpenAI-compatible API endpoint.
+ * Uses the shared AI settings (volume file → env → defaults), so the model
+ * list reflects the host configured in App Settings → AI Settings.
  */
 
-export default defineEventHandler(async (event) => {
-  const aiEndpoint = process.env.AI_MODEL_ENDPOINT || 'http://localhost:8080/v1/chat/completions'
-  const aiApiKey = process.env.AI_API_KEY || ''
+import { getAiSettings, buildModelsUrl } from '~/server/utils/aiSettings'
 
-  // Extract the base URL (remove /v1/chat/completions to get the base)
-  // e.g., http://localhost:8080/v1/chat/completions -> http://localhost:8080
-  const baseEndpoint = aiEndpoint.replace('/v1/chat/completions', '')
-  const modelsUrl = `${baseEndpoint}/v1/models`
+export default defineEventHandler(async (event) => {
+  const aiSettings = await getAiSettings()
+  const aiApiKey = aiSettings.apiKey
+  const modelsUrl = buildModelsUrl(aiSettings)
 
   try {
     const headers: Record<string, string> = {

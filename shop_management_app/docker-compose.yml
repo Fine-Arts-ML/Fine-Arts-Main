@@ -25,6 +25,10 @@ services:
       - SESSION_SECRET=${SESSION_SECRET}
       # Seed-admin endpoint is disabled unless explicitly enabled (2026-12-07 fix).
       - SEED_ADMIN_ENABLED=${SEED_ADMIN_ENABLED:-false}
+    volumes:
+      # Persistent app data volume — stores runtime AI/LLM server settings
+      # (ai-settings.json, edited via App Settings → AI Settings).
+      - app-data:/app/data
     depends_on:
       rag-search:
         condition: service_started
@@ -96,3 +100,6 @@ services:
     depends_on:
       - app
     restart: unless-stopped
+
+volumes:
+  app-data:

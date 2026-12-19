@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onMounted, computed, ref, watch, reactive } from 'vue'
+import { computed, ref, watch, reactive } from 'vue'
 import { useAuth } from '~/composables/useAuth'
 import { useTagPipeline } from '~/composables/useTagPipeline'
 import { useImagePreview } from '~/composables/useImagePreview'
@@ -36,22 +36,12 @@ interface FileInfo {
   preview_url?: string
 }
 
-interface AIModel {
-  id: string
-  name: string
-  object: string
-  ownedBy: string
-}
-
 // Generation modes: 'tags' | 'descriptions' | 'both'
 type GenerationMode = 'tags' | 'descriptions' | 'both'
 
 // State
 const scanResults = ref<FileInfo[]>([])
 const isGenerating = ref(false)
-const isFetchingModels = ref(false)
-const availableModels = ref<AIModel[]>([])
-const selectedModelId = ref('')
 const tagSettingsExpanded = ref(true)
 const tagMaxTags = ref(20)
 const tagTemperature = ref(0.1)
@@ -59,7 +49,6 @@ const tagMaxTokens = ref(3000)
 const tagThinkingEnabled = ref(true)
 const tagCustomPrompt = ref('')
 const activeFileTab = ref(0)
-const modelsFetchError = ref('')
 const splitButtons = ref<Record<string, boolean>>({})
 const generatingFiles = reactive<Record<string, boolean>>({})
 
@@ -420,23 +409,6 @@ function hasGeneratedForFile(fileId: string | number): boolean {
 }
 
 // Methods
-async function fetchAvailableModels() {
-  isFetchingModels.value = true
-  try {
-    const result = await $fetch('/api/settings/rag-index/available-models', { method: 'GET' })
-    if (result?.success && result.models) {
-      availableModels.value = result.models
-      if (availableModels.value.length > 0 && !selectedModelId.value) {
-        selectedModelId.value = availableModels.value[0].id
-      }
-    }
-  } catch (error: any) {
-    modelsFetchError.value = error.message || 'Failed to fetch models'
-  } finally {
-    isFetchingModels.value = false
-  }
-}
-
 async function generateTagsForFile(fileId: string) {
   generatingPill.value[fileId] = 'tags'
   try {
@@ -616,10 +588,6 @@ function cleanupLazyLoadingObserver(): void {
   isObserving.value = false
 }
 
-onMounted(() => {
-  fetchAvailableModels()
-})
-
 // Watch for changes to selectedFilesList to reset lazy loading state
 watch(selectedFilesList, () => {
   visibleCount.value = 20
@@ -643,6 +611,22 @@ watch(selectedFilesList, () => {
       </button>
       
       <div v-if="tagSettingsExpanded" class="p-4 border-t border-gray-200 dark:border-gray-700 space-y-5">
+        <!-- Model & server settings hint -->
+        <div class="flex items-center justify-between gap-3 p-3 bg-blue-50 dark:bg-blue-950/40 border border-blue-200 dark:border-blue-900 rounded-lg">
+          <p class="text-xs text-blue-700 dark:text-blue-300">
+            AI model and LLM server (address, port, API key) are configured globally in
+            <NuxtLink to="/settings/app/ai" class="font-medium underline hover:text-blue-800 dark:hover:text-blue-200">App Settings → AI Settings</NuxtLink>.
+            The options below override the defaults for this run only.
+          </p>
+          <NuxtLink
+            to="/settings/app/ai"
+            class="flex-shrink-0 px-3 py-1.5 text-xs font-medium rounded-lg bg-blue-600 text-white hover:bg-blue-700 flex items-center gap-1.5 transition-colors"
+          >
+            <Settings2 class="w-3 h-3" />
+            AI Settings
+          </NuxtLink>
+        </div>
+
         <!-- Max Tags per Picture - Full Width Slider -->
         <div>
           <label class="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">
@@ -653,20 +637,6 @@ watch(selectedFilesList, () => {
             <span>1</span>
             <span>100</span>
           </div>
-        </div>
-
-        <!-- AI Model - Full Width Dropdown -->
-        <div>
-          <label class="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">AI Model</label>
-          <div v-if="isFetchingModels" class="flex items-center gap-2 text-sm text-gray-500">
-            <Loader2 class="w-4 h-4 animate-spin" /> Loading models...
-          </div>
-          <div v-else-if="modelsFetchError" class="text-sm text-red-500">{{ modelsFetchError }}</div>
-          <select v-else v-model="selectedModelId" class="w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-lg bg-white dark:bg-gray-700 text-gray-900 dark:text-gray-100">
-            <option value="">Use Default Model</option>
-            <option v-for="model in availableModels" :key="model.id" :value="model.id">{{ model.name }}</option>
-          </select>
-          <p v-if="!selectedModelId && !isFetchingModels && !modelsFetchError" class="text-xs text-gray-500 mt-1">No models available. Check AI endpoint configuration.</p>
         </div>
 
         <!-- Model Temperature - Full Width Slider -->

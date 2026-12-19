@@ -4,18 +4,23 @@
  * Eliminates the need for a Python microservice.
  *
  * Supports streaming progress updates via Server-Sent Events (SSE) when stream_progress=true.
+ *
+ * AI host/model configuration comes from the shared AI settings
+ * (volume file → env → defaults), editable in App Settings → AI Settings.
  */
 
 import { Pool } from 'pg'
 import { $fetch } from 'ofetch'
+import { getAiSettings, buildChatCompletionsUrl } from '~/server/utils/aiSettings'
 
 export default defineEventHandler(async (event: any) => {
-  // Get configuration from environment variables
-  const aiEndpoint = process.env.AI_MODEL_ENDPOINT || 'http://localhost:8080/v1/chat/completions'
-  const aiModel = process.env.AI_MODEL_NAME || ''
-  const aiApiKey = process.env.AI_API_KEY || ''
-  const maxTokens = parseInt(process.env.AI_MAX_TOKENS || '3000')
-  const temperature = parseFloat(process.env.AI_TEMPERATURE || '0.1')
+  // Get configuration from the shared AI settings (App Settings → AI Settings)
+  const aiSettings = await getAiSettings()
+  const aiEndpoint = buildChatCompletionsUrl(aiSettings)
+  const aiModel = aiSettings.model
+  const aiApiKey = aiSettings.apiKey
+  const maxTokens = aiSettings.maxTokens
+  const temperature = aiSettings.temperature
   
   // Nextcloud configuration
   const ncHost = process.env.NC_HOST || 'localhost'
@@ -25,8 +30,8 @@ export default defineEventHandler(async (event: any) => {
   
   // Tag generation defaults
   const defaultMaxTags = parseInt(process.env.TAG_MAX_COUNT || '20')
-  const defaultTemperature = parseFloat(process.env.AI_TEMPERATURE || '0.1')
-  const defaultMaxTokens = parseInt(process.env.AI_MAX_TOKENS || '3000')
+  const defaultTemperature = aiSettings.temperature
+  const defaultMaxTokens = aiSettings.maxTokens
 
   // Read request body
   const body = await readBody(event)
@@ -59,7 +64,7 @@ export default defineEventHandler(async (event: any) => {
   if (!aiModel) {
     throw createError({
       statusCode: 500,
-      statusMessage: 'AI model name is not configured. Please set AI_MODEL_NAME in .env'
+      statusMessage: 'AI model name is not configured. Please set it in App Settings → AI Settings (or the AI_MODEL_NAME env var)'
     })
   }
 
