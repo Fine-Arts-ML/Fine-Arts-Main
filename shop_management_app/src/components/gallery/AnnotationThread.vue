@@ -3,9 +3,11 @@
   <div class="annotation-thread flex flex-col h-full">
     <!-- Thread header -->
     <div class="px-4 py-2 border-b border-border bg-muted">
-      <div class="flex items-center gap-2 mt-1">
-        <div class="flex items-start justify-between gap-2">
-        <!-- Resolve action (only for active threads, owner or admin/user) -->
+      <!-- Row 1: Resolve action (own full-width row so the counter below sits flush left) -->
+      <div class="flex items-start gap-2">
+        <!-- Resolve action (only for active threads, owner or admin/user).
+             No "Resolved" badge here — resolved threads already show the green
+             banner above the header, so a badge would double the information. -->
         <button
           v-if="!isResolved && canResolve"
           @click="confirmResolve"
@@ -18,24 +20,24 @@
           </svg>
           Resolve
         </button>
-        <span v-else-if="isResolved" class="flex-shrink-0 inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-medium bg-green-100 text-green-800 dark:bg-green-900/50 dark:text-green-300">
-          Resolved
-        </span>
       </div>
-      <div class="flex items-center gap-2">
-      <span class="text-xs text-muted-foreground">| {{ thread.messageCount }} messages</span>
+      <!-- Row 2: message counter + unread badge — left-aligned, flush with the topic below -->
+      <div class="flex items-center gap-2 mt-1">
+        <span class="text-xs text-muted-foreground">{{ thread.messageCount }} messages</span>
         <span v-if="thread.hasUnanswered" class="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-medium bg-primary/10 text-primary">
           unread
         </span>
-        </div>
       </div>
-      <div class="h-4 flex items-start justify-between mt-1  ">
-          <h4 class="text-sm font-semibold text-foreground truncate">
+      <!-- Row 3: thread topic -->
+      <div class="mt-1">
+        <h4 class="text-sm font-semibold text-foreground truncate">
           {{ thread.initialMessage.substring(0, 50) }}{{ thread.initialMessage.length > 50 ? '...' : '' }}
         </h4>
       </div>
     </div>
-    
+    <!-- Divider: cleanly separates the thread header from the messages body -->
+    <div class="border-t border-gray-200 dark:border-gray-700"></div>
+
     <!-- Messages container -->
     <div class="flex-1 overflow-y-auto p-3 flex flex-col gap-3" ref="messagesContainer">
       <div v-if="loading" class="text-center py-8 text-muted-foreground">Loading messages...</div>

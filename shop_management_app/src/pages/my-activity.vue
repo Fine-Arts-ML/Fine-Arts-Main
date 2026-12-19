@@ -129,17 +129,21 @@
     <ClaimsList v-show="activeTab === 'claims'" :claims="claims" />
     <LikesGrid v-show="activeTab === 'likes'" :likes="likes" />
 
-    <!-- Thread modal — reuses the shared AnnotationPanel (single codebase) -->
-    <div v-if="showThreadModal && selectedThread" class="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50">
-      <div class="bg-card border border-border rounded-lg shadow-xl max-w-2xl w-full max-h-[80vh] flex flex-col overflow-hidden">
-        <AnnotationPanel
-          :annotation-id="selectedThread.annotationId"
-          :file-name="selectedThread.fileName"
-          :is-open="true"
-          @close="closeThread"
-        />
-      </div>
-    </div>
+    <!-- Thread panel — reuses the shared AnnotationPanel (single codebase).
+         Rendered WITHOUT a wrapper: the panel's own fixed right-side drawer
+         (backdrop + anchored panel) provides the modal chrome. A centered
+         wrapper previously collapsed around the panel's fixed overlay (the
+         "rogue line" artifact) and centered the drawer instead of right-anchoring it.
+         Archived-tab conversations load with threadFilter='all' so the resolved
+         thread (and any sibling threads) are visible in the panel. -->
+    <AnnotationPanel
+      v-if="showThreadModal && selectedThread"
+      :annotation-id="selectedThread.annotationId"
+      :file-name="selectedThread.fileName"
+      :is-open="true"
+      :thread-filter="activeTab === 'archived' ? 'all' : 'active'"
+      @close="closeThread"
+    />
 
     <!-- Error toast -->
     <div

@@ -1,7 +1,17 @@
-<!-- AnnotationPanel.vue - Right sidebar panel for annotation chat -->
+<!-- AnnotationPanel.vue - Right sidebar panel for annotation chat.
+     Two modes:
+       - default (gallery page): full-screen fixed drawer with its own backdrop
+       - embedded (inside a centered modal wrapper): renders as normal flow
+         content filling the wrapper — a `fixed inset-0` root would escape the
+         wrapper's layout, collapsing it to a 0-height bordered strip (the
+         "rogue line" artifact) and double-darkening the backdrop -->
 <template>
-  <div v-if="isOpen" class="fixed inset-0 z-[1000] flex justify-end bg-black/30" @click.self="$emit('close')">
-    <div class="w-[400px] max-w-full h-full flex flex-col bg-white dark:bg-gray-900 shadow-xl">
+  <div
+    v-if="isOpen"
+    :class="embedded ? 'flex flex-col flex-1 min-h-0 w-full' : 'fixed inset-0 z-[1000] flex justify-end bg-black/30'"
+    @click.self="!embedded && $emit('close')"
+  >
+    <div :class="embedded ? 'flex flex-col flex-1 min-h-0 overflow-hidden' : 'w-[400px] max-w-full h-full flex flex-col bg-white dark:bg-gray-900 shadow-xl'">
       <!-- Header -->
       <div class="flex items-center justify-between p-4 border-b border-gray-200 dark:border-gray-700 bg-gray-50 dark:bg-gray-800">
         <div class="flex items-center gap-2">
@@ -106,8 +116,11 @@
 
           <!-- Empty state -->
           <div v-else-if="!annotations.length" class="text-center p-10 text-gray-500 dark:text-gray-400">
-            <p class="mb-4">No annotations yet for this image.</p>
-            <form v-if="!isGuest || userCompanies.length > 0" @submit.prevent="handleCreateAnnotation" class="flex flex-col gap-2">
+            <p class="mb-4">{{ threadFilter === 'archived' ? 'No archived threads for this image.' : 'No annotations yet for this image.' }}</p>
+            <!-- Composer is hidden in archived mode — resolved threads must not be
+                 extended with new discussions; users start fresh threads from the
+                 active view -->
+            <form v-if="threadFilter === 'active' && (!isGuest || userCompanies.length > 0)" @submit.prevent="handleCreateAnnotation" class="flex flex-col gap-2">
               <textarea
                 v-model="newMessage"
                 class="w-full rounded-lg p-3 border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-800 text-gray-900 dark:text-gray-100 font-sans resize-y focus:outline-none focus:ring-2 focus:ring-blue-500 focus:ring-opacity-20"
@@ -174,16 +187,21 @@
               </svg>
             </button>
 
-            <!-- Divider between existing threads and the new-thread composer -->
-            <div v-if="canCreateThread" class="border-t border-gray-200 dark:border-gray-700"></div>
+            <!-- Divider between existing threads and the new-thread composer
+                 (hidden unless the panel is in ACTIVE-only mode — archived/all
+                 views must not offer new threads) -->
+            <div v-if="canCreateThread && threadFilter === 'active'" class="border-t border-gray-200 dark:border-gray-700"></div>
 
-            <!-- New thread composer — available even when threads already exist -->
-            <div v-if="canCreateThread" class="p-4">
+            <!-- New thread composer — available even when threads already exist.
+                 Hidden unless the panel is in ACTIVE-only mode: resolved threads
+                 must not be extended with new discussions; users start fresh
+                 threads from the active view. -->
+            <div v-if="canCreateThread && threadFilter === 'active'" class="p-4">
               <form @submit.prevent="handleCreateAnnotation" class="flex flex-col gap-2">
                 <textarea
                   v-model="newMessage"
                   class="w-full rounded-lg p-3 border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-800 text-gray-900 dark:text-gray-100 font-sans resize-y focus:outline-none focus:ring-2 focus:ring-blue-500 focus:ring-opacity-20"
-                  placeholder="Start a new discussion on this image..."
+                  placeholder="Start a new discussion"
                   rows="3"
                 ></textarea>
                 <button type="submit" class="self-end px-4 py-2 bg-blue-500 hover:bg-blue-600 text-white rounded-lg disabled:opacity-50 disabled:cursor-not-allowed transition-colors font-medium text-sm" :disabled="!newMessage.trim() || loading">
@@ -191,7 +209,6 @@
                 </button>
               </form>
             </div>
-            <div class="border-t border-gray-200 dark:border-gray-700"></div>
           </div>
         </template>
       </div>
@@ -216,6 +233,11 @@ const props = defineProps<{
   isOpen: boolean
   // Optional annotation ID for admin modal flow (bootstraps gallery/image context)
   annotationId?: number
+  // Which threads to load: 'active' (default), 'archived' (resolved only), or 'all'
+  threadFilter?: 'active' | 'archived' | 'all'
+  // Embedded mode: render as flow content inside a centered modal wrapper
+  // (no fixed overlay / own backdrop — the wrapper provides those)
+  embedded?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -329,25 +351,41 @@ async function loadUserCompanies() {
   }
 }
 
+// Map the panel's threadFilter prop to the composable's resolved filter param
+const resolvedFilterParam = computed<'false' | 'true' | 'all'>(() => {
+  if (props.threadFilter === 'archived') return 'true'
+  if (props.threadFilter === 'all') return 'all'
+  return 'false'
+})
+
 // Fetch annotations when panel opens (immediate=true because v-if creates the
 // component with isOpen already true, so the watcher would never fire otherwise)
 watch(() => props.isOpen, async (isOpen) => {
   if (isOpen) {
     selectedThread.value = null
-    await fetchAnnotations()
+    await fetchAnnotations(resolvedFilterParam.value)
     // Resolve the gallery/image context (props or derived from the threads)
     syncImageContext()
     // Resolve the counterparty (gallery maintainer) for the thread viewer
     if (effectiveGalleryId.value) {
       void loadMaintainerName(effectiveGalleryId.value)
     }
-    // Admin/my-activity modal flow (bootstrapped from an annotation): open
-    // the bootstrapped thread directly (mirrors the guest flow — the row the
-    // user clicked represents this thread). The thread LIST is still reachable
-    // via the back button when the group has multiple sibling threads.
+    // Bootstrap selection (chat-button click):
+    //  - exactly one thread → open it directly
+    //  - MULTIPLE threads → show the thread PICKER and let the user choose,
+    //    UNLESS exactly one thread has unread messages (then open that one
+    //    directly — it's unambiguous where the new activity is)
     if (props.annotationId) {
-      const bootstrap = annotations.value.find((t: any) => t.id === props.annotationId)
-      selectedThread.value = bootstrap || (annotations.value.length === 1 ? annotations.value[0] : null)
+      if (annotations.value.length === 1) {
+        selectedThread.value = annotations.value[0]
+      } else if (annotations.value.length > 1) {
+        const threadsWithUnread = annotations.value.filter((t: any) => t.hasUnanswered)
+        if (threadsWithUnread.length === 1) {
+          // Single thread with new messages → open it directly
+          selectedThread.value = threadsWithUnread[0]
+        }
+        // 0 or >1 threads with unread → picker (selectedThread stays null)
+      }
     }
     // Connect gallery-level SSE for badge updates while on the list view
     connectGallery()

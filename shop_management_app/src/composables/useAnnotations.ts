@@ -5,7 +5,7 @@ export interface UseAnnotationsReturn {
   annotations: Ref<AnnotationThread[]>
   loading: Ref<boolean>
   error: Ref<string | null>
-  fetchAnnotations: () => Promise<AnnotationThread[]>
+  fetchAnnotations: (resolvedFilter?: 'false' | 'true' | 'all') => Promise<AnnotationThread[]>
   createAnnotation: (message: string) => Promise<AnnotationThread>
   addMessage: (annotationId: number, message: string) => Promise<AnnotationMessageWithUser>
   deleteMessage: (annotationId: number, messageId: number) => Promise<void>
@@ -34,7 +34,11 @@ export function useAnnotations(galleryId: Ref<number>, imageId: Ref<number>, boo
     return typeof bootstrapAnnotationId === 'number' ? bootstrapAnnotationId : bootstrapAnnotationId.value
   }
 
-  async function fetchAnnotations(): Promise<AnnotationThread[]> {
+  /**
+   * Fetch annotation threads for a gallery+image context.
+   * @param resolvedFilter 'false' (default) = active threads only, 'true' = archived only, 'all' = both
+   */
+  async function fetchAnnotations(resolvedFilter: 'false' | 'true' | 'all' = 'false'): Promise<AnnotationThread[]> {
     // If we have gallery+image context, use the standard gallery endpoint
     if (imageId.value) {
       loading.value = true
@@ -42,7 +46,8 @@ export function useAnnotations(galleryId: Ref<number>, imageId: Ref<number>, boo
 
       try {
         const result = await $fetch<AnnotationThread[]>(
-          `/api/galleries/${galleryId.value}/images/${imageId.value}/annotations`
+          `/api/galleries/${galleryId.value}/images/${imageId.value}/annotations`,
+          { params: { resolved: resolvedFilter } }
         )
         annotations.value = result
         return result
@@ -64,9 +69,10 @@ export function useAnnotations(galleryId: Ref<number>, imageId: Ref<number>, boo
     try {
       // Fetch the single thread to learn its galleryId/fileId AND its starting user
       const thread = await $fetch<any>(`/api/annotations/${bootstrapId}`)
-      // Now fetch all threads for that gallery+image
+      // Now fetch all threads for that gallery+image (archived bootstrap → include resolved)
       const result = await $fetch<AnnotationThread[]>(
-        `/api/galleries/${thread.galleryId}/images/${Number(thread.fileId)}/annotations`
+        `/api/galleries/${thread.galleryId}/images/${Number(thread.fileId)}/annotations`,
+        { params: { resolved: resolvedFilter === 'false' && !thread.isResolved ? 'false' : 'all' } }
       )
       // Filter to only threads started by the SAME user as the bootstrap thread.
       // The admin dashboard groups by guest, so a reply action for one guest must

@@ -69,17 +69,21 @@
       @update-status="handleStatusUpdate"
     />
 
-    <!-- Reply Modal (reuses the shared AnnotationPanel for a single codebase) -->
-    <div v-if="showReplyModal && selectedAnnotation" class="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50">
-      <div class="bg-card border border-border rounded-lg shadow-xl max-w-2xl w-full max-h-[80vh] flex flex-col overflow-hidden">
-        <AnnotationPanel
-          :annotation-id="selectedAnnotation.id"
-          :file-name="selectedAnnotation.fileName"
-          :is-open="true"
-          @close="showReplyModal = false"
-        />
-      </div>
-    </div>
+    <!-- Reply panel (reuses the shared AnnotationPanel for a single codebase).
+         Rendered WITHOUT a wrapper: the panel's own fixed right-side drawer
+         (backdrop + anchored panel) provides the modal chrome. A centered
+         wrapper previously collapsed around the panel's fixed overlay (the
+         "rogue line" artifact) and centered the drawer instead of right-anchoring it.
+         Archive view rows open with threadFilter='all' so the resolved thread
+         (and any sibling threads) are visible in the panel. -->
+    <AnnotationPanel
+      v-if="showReplyModal && selectedAnnotation"
+      :annotation-id="selectedAnnotation.id"
+      :file-name="selectedAnnotation.fileName"
+      :is-open="true"
+      :thread-filter="interest.filters.value.showResolved ? 'all' : 'active'"
+      @close="showReplyModal = false"
+    />
 
   </div>
 </template>
