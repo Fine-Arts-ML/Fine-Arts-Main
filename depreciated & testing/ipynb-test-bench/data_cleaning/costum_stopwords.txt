@@ -1,4 +1,0 @@
-art
-color
-colorcomposition
-style
