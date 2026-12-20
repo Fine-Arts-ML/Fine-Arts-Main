@@ -13,10 +13,15 @@ services:
   app:
     image: shop-management-app:latest
     container_name: shop-management-app
-    ports:
-      - "3000:3000"
+    # Note: When using Cloudflare Tunnel, port 3000 is only exposed internally.
+    # External HTTPS access is provided by the tunnel service below.
+    expose:
+      - "3000"
     environment:
       - NODE_ENV=production
+      # nuxt-auth-utils cookie-encryption secret (runtime). REQUIRED (>=32 chars).
+      # Read from SESSION_SECRET in the .env file next to this compose file.
+      - NUXT_SESSION_PASSWORD=${SESSION_SECRET}
       - DB_HOST=${DB_HOST}
       - DB_PORT=${DB_PORT}
       - DB_NAME=${DB_NAME}
@@ -27,6 +32,14 @@ services:
       - NC_HOST=${NC_HOST}
       - RAG_SERVICE_URL=http://rag-search:8079
       - HASH_SERVICE_URL=http://hash-calc:8078
+      # Legacy runtimeConfig reference — kept for backwards compatibility.
+      - SESSION_SECRET=${SESSION_SECRET}
+      # Seed-admin endpoint is disabled unless explicitly enabled (2026-12-07 fix).
+      # Only set this to 'true' during initial setup, then remove it.
+      - SEED_ADMIN_ENABLED=${SEED_ADMIN_ENABLED:-false}
+      # Session cookie settings for HTTPS (Cloudflare Tunnel)
+      - SESSION_COOKIE_SECURE=true
+      - SESSION_COOKIE_SAMESITE=lax
     depends_on:
       rag-search:
         condition: service_started
@@ -90,14 +103,20 @@ services:
       retries: 3
       start_period: 10s
 
-  # Optional: Cloudflare Tunnel for secure remote access
-  # Remove this service if you don't use Cloudflare
-  # You'll need to set CLOUDFLARE_TOKEN in your .env file
+  # Cloudflare Tunnel for secure HTTPS access
+  # Get your token from: https://dash.cloudflare.com/?to=academy/courses/cloudflare-tunnel
+  # The tunnel creates an encrypted connection from your server to Cloudflare's network
+  # All traffic from users goes through HTTPS -> Cloudflare -> Tunnel -> Your App
+  # Only started when CLOUDFLARE_TOKEN is set (otherwise `docker compose up` fails
+  # with an empty command). Start it explicitly with: --profile tunnel
   tunnel:
     image: cloudflare/cloudflared:latest
     container_name: shop-management-cloudflared
+    profiles: ["tunnel"]
     restart: unless-stopped
-    command: tunnel run --token ${CLOUDFLARE_TOKEN}
+    command: tunnel --no-autoupdate run --token ${CLOUDFLARE_TOKEN}
+    depends_on:
+      - app
     networks:
       - shop-network
 

@@ -53,3 +53,10 @@ Thumbs.db
 # Temporary files
 *.tmp
 *.temp
+
+# Large model/index artifacts (mounted as volumes at runtime, not baked into images)
+src/py-code/Models
+src/py-code/tfidf-index
+src/rag-models
+docker-images-backup
+data/sessions

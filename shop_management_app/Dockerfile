@@ -1,5 +1,7 @@
 # Build stage
-FROM node:20-alpine AS build
+# NOTE: node:24 — nuxt 3.13+ tooling (rollup-plugin-visualizer etc.) requires
+# node >=22; node:20-alpine caused EBADENGINE + npm lockfile sync failures.
+FROM node:24-alpine AS build
 
 WORKDIR /app
 
@@ -16,11 +18,13 @@ COPY . .
 RUN npm run build 2>&1
 
 # Production stage
-FROM node:20-alpine AS production
+FROM node:24-alpine AS production
 
 WORKDIR /app
 
-ENV NODE_ENV=production
+# Note: NODE_ENV is intentionally NOT set to 'production' at build time —
+# the SESSION_SECRET guard in nuxt.config.ts runs at build and the image must
+# not embed environment-specific config. The runtime container sets it below.
 
 # Create non-root user
 RUN addgroup --system --gid 1001 nodejs && \
@@ -36,6 +40,7 @@ USER nuxtjs
 
 EXPOSE 3000
 
+ENV NODE_ENV=production
 ENV PORT=3000
 ENV HOSTNAME="0.0.0.0"
 

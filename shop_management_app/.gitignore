@@ -25,6 +25,7 @@ drizzle/
 
 # Data
 data/
+.data/
 
 # Debug
 npm-debug.log*

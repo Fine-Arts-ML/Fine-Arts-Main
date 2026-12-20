@@ -7,6 +7,9 @@ services:
       - "3000:3000"
     environment:
       - NODE_ENV=production
+      # nuxt-auth-utils cookie-encryption secret (runtime). REQUIRED.
+      # Read from SESSION_SECRET in the .env file next to this compose file.
+      - NUXT_SESSION_PASSWORD=${SESSION_SECRET}
       - DB_HOST=${DB_HOST}
       - DB_PORT=${DB_PORT}
       - DB_NAME=${DB_NAME}
@@ -17,6 +20,15 @@ services:
       - NC_HOST=${NC_HOST}
       - RAG_SERVICE_URL=http://rag-search:8079
       - HASH_SERVICE_URL=http://hash-calc:8078
+      # Session encryption secret (nuxt-auth-utils). REQUIRED — the app refuses
+      # to start without it when NODE_ENV=production.
+      - SESSION_SECRET=${SESSION_SECRET}
+      # Seed-admin endpoint is disabled unless explicitly enabled (2026-12-07 fix).
+      - SEED_ADMIN_ENABLED=${SEED_ADMIN_ENABLED:-false}
+    volumes:
+      # Persistent app data volume — stores runtime AI/LLM server settings
+      # (ai-settings.json, edited via App Settings → AI Settings).
+      - app-data:/app/data
     depends_on:
       rag-search:
         condition: service_started
@@ -74,3 +86,20 @@ services:
       timeout: 10s
       retries: 3
       start_period: 10s
+
+  caption-cleanup:
+    image: postgres:17
+    command: >
+      sh -c "
+        apk add --no-cache curl
+        while true; do
+          curl -sf -X POST http://app:3000/api/captions/cleanup || true
+          sleep 86400
+        done
+      "
+    depends_on:
+      - app
+    restart: unless-stopped
+
+volumes:
+  app-data:
