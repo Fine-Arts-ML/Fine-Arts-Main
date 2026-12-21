@@ -118,6 +118,18 @@ export const breDescriptionsStaging = pgTable('bre_descriptions_staging', {
   createdAt: timestamp('created_at').defaultNow(),
 })
 
+// Application-managed: Staging Captions - AI-generated captions staged per session.
+// File-scoped like the other staging tables, because at generation time a file may
+// not belong to any gallery yet. On push these become FILE-LEVEL caption links with
+// provenance 'ai' (see galleryImageCaptions dual-scope model).
+export const breCaptionsStaging = pgTable('bre_captions_staging', {
+  id: serial('id').primaryKey(),
+  sessionId: varchar('session_id', { length: 128 }).notNull(),
+  fileId: varchar('file_id', { length: 255 }).notNull(),
+  caption: text('caption').notNull(),
+  createdAt: timestamp('created_at').defaultNow(),
+})
+
 // Application-managed: Descriptions - production descriptions (max 3 per file with pinning)
 export const breDescriptions = pgTable('bre_descriptions', {
   id: serial('id').primaryKey(),
@@ -158,6 +170,8 @@ export type BreTagMapStaging = typeof breTagMapStaging.$inferSelect
 export type NewBreTagMapStaging = typeof breTagMapStaging.$inferInsert
 export type BreDescriptionsStaging = typeof breDescriptionsStaging.$inferSelect
 export type NewBreDescriptionsStaging = typeof breDescriptionsStaging.$inferInsert
+export type BreCaptionsStaging = typeof breCaptionsStaging.$inferSelect
+export type NewBreCaptionsStaging = typeof breCaptionsStaging.$inferInsert
 export type BreDescriptions = typeof breDescriptions.$inferSelect
 export type NewBreDescriptions = typeof breDescriptions.$inferInsert
 export type BreIndexConfig = typeof breIndexConfig.$inferSelect

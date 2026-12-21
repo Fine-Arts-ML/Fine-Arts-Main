@@ -10,7 +10,7 @@
  * - Automatic orphan cleanup (removes empty tags after tag mapping deletion)
  */
 import { eq, and, inArray } from 'drizzle-orm'
-import { breTagsStaging, breTagMapStaging, breDescriptionsStaging } from '~/lib/nextcloud-schema'
+import { breTagsStaging, breTagMapStaging, breDescriptionsStaging, breCaptionsStaging } from '~/lib/nextcloud-schema'
 import { getDb } from '~/lib/db'
 
 export default defineEventHandler(async (event: any) => {
@@ -27,26 +27,32 @@ export default defineEventHandler(async (event: any) => {
   const body = await readBody(event)
   const { file_ids, type }: {
     file_ids: string[]
-    type: 'tags' | 'descriptions' | 'both'
+    type: 'tags' | 'descriptions' | 'captions' | 'both' | 'all'
   } = body || {}
 
   if (!file_ids || file_ids.length === 0) {
     throw createError({ statusCode: 400, statusMessage: 'file_ids required' })
   }
-  if (!type || !['tags', 'descriptions', 'both'].includes(type)) {
-    throw createError({ statusCode: 400, statusMessage: 'type must be tags, descriptions, or both' })
+  const VALID_TYPES = ['tags', 'descriptions', 'captions', 'both', 'all']
+  if (!type || !VALID_TYPES.includes(type)) {
+    throw createError({ statusCode: 400, statusMessage: `type must be one of: ${VALID_TYPES.join(', ')}` })
   }
+
+  const wantsTags = type === 'tags' || type === 'both' || type === 'all'
+  const wantsDescriptions = type === 'descriptions' || type === 'both' || type === 'all'
+  const wantsCaptions = type === 'captions' || type === 'all'
 
   const results = {
     tagsDeleted: 0,
     mappingsDeleted: 0,
     descriptionsDeleted: 0,
+    captionsDeleted: 0,
     orphansCleaned: 0,
     errors: [] as string[]
   }
 
   // Process tags: delete mappings and clean up orphaned tags
-  if (type === 'tags' || type === 'both') {
+  if (wantsTags) {
     try {
       // Step 1: Get all tag IDs that will be affected by mapping deletion
       const mappingsToDelete = await db.select({
@@ -96,7 +102,7 @@ export default defineEventHandler(async (event: any) => {
   }
 
   // Process descriptions: delete descriptions for specified files
-  if (type === 'descriptions' || type === 'both') {
+  if (wantsDescriptions) {
     try {
       const deletedDescs = await db.delete(breDescriptionsStaging)
         .where(and(
@@ -106,6 +112,20 @@ export default defineEventHandler(async (event: any) => {
       results.descriptionsDeleted = Number(deletedDescs) || 0
     } catch (error: any) {
       results.errors.push(`Description deletion failed: ${error.message}`)
+    }
+  }
+
+  // Process captions: delete staged captions for specified files
+  if (wantsCaptions) {
+    try {
+      const deletedCaps = await db.delete(breCaptionsStaging)
+        .where(and(
+          eq(breCaptionsStaging.sessionId, sessionId),
+          inArray(breCaptionsStaging.fileId, file_ids)
+        ))
+      results.captionsDeleted = Number(deletedCaps) || 0
+    } catch (error: any) {
+      results.errors.push(`Caption deletion failed: ${error.message}`)
     }
   }
 

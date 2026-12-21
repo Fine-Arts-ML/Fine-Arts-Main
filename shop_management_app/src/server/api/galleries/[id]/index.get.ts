@@ -3,7 +3,7 @@ import { db } from '~/lib/db'
 import { galleries, galleryImages, galleryAccess, galleryImageCaptions, captions } from '~/lib/gallery-schema'
 import { ocFilecache } from '~/lib/nextcloud-schema'
 import { ocAccounts } from '~/lib/auth-schema'
-import { eq, and, asc } from 'drizzle-orm'
+import { eq, and, asc, or, inArray, isNull } from 'drizzle-orm'
 import { Pool } from 'pg'
 import { getDisplayNameFromData } from '~/server/utils/auth'
 
@@ -73,7 +73,18 @@ export default defineEventHandler(async (event) => {
       galleryId: img.galleryId,
       fileId: img.fileId,
       displayOrder: img.displayOrder,
-      captions: [] as Array<{ captionId: number; galleryImageId: number; caption: string; createdById: number; createdAt: string; isMain: boolean }>,
+      captions: [] as Array<{
+        id: number
+        captionId: number
+        galleryImageId: number | null
+        fileId: number | null
+        caption: string
+        provenance: string
+        scope: 'gallery' | 'file'
+        createdById: number
+        createdAt: string
+        isMain: boolean
+      }>,
       addedById: img.addedById,
       addedAt: img.addedAt.toISOString(),
       fileName: img.fileName,
@@ -82,30 +93,58 @@ export default defineEventHandler(async (event) => {
       description: null as string | null,
     }))
 
-    // Fetch all captions for images in this gallery
+    // Fetch captions for every image in this gallery in ONE query, covering both scopes:
+    //   scope 'gallery' — links scoped to a specific image of this gallery
+    //   scope 'file'    — file-level links for the same file (AI defaults, pre-gallery edits)
+    // Gallery-scoped captions take priority, then is_main, then caption_id, so index 0
+    // is the caption the UI should display.
     if (imagesResult.length > 0) {
+      const galleryImageIds = imagesResult.map(img => img.id)
+      const galleryFileIds = imagesResult.map(img => img.fileId)
+
       const allCaptions = await db.select({
+        id: galleryImageCaptions.id,
         captionId: captions.captionId,
-        galleryImageId: galleryImageCaptions.galleryImageId,
+        linkGalleryImageId: galleryImageCaptions.galleryImageId,
+        fileId: galleryImageCaptions.fileId,
         caption: captions.caption,
+        provenance: captions.provenance,
         createdById: galleryImageCaptions.createdById,
         createdAt: galleryImageCaptions.createdAt,
         isMain: galleryImageCaptions.isMain,
       })
         .from(galleryImageCaptions)
         .innerJoin(captions, eq(galleryImageCaptions.captionId, captions.captionId))
-        .innerJoin(galleryImages, eq(galleryImageCaptions.galleryImageId, galleryImages.id))
-        .where(eq(galleryImages.galleryId, galleryId))
-        .orderBy(asc(galleryImageCaptions.captionId))
+        .where(or(
+          inArray(galleryImageCaptions.galleryImageId, galleryImageIds),
+          and(
+            isNull(galleryImageCaptions.galleryImageId),
+            inArray(galleryImageCaptions.fileId, galleryFileIds)
+          )
+        ))
 
       // Attach captions to images
       for (const img of imagesResult) {
         img.captions = allCaptions
-          .filter(c => c.galleryImageId === img.id)
+          .filter(c =>
+            c.linkGalleryImageId === img.id ||
+            (c.linkGalleryImageId === null && c.fileId === img.fileId)
+          )
+          .sort((a, b) => {
+            const aIsFile = a.linkGalleryImageId === null
+            const bIsFile = b.linkGalleryImageId === null
+            if (aIsFile !== bIsFile) return aIsFile ? 1 : -1    // gallery first
+            if (a.isMain !== b.isMain) return a.isMain ? -1 : 1 // main first
+            return a.captionId - b.captionId
+          })
           .map(c => ({
+            id: c.id,
             captionId: c.captionId,
-            galleryImageId: c.galleryImageId,
+            galleryImageId: c.linkGalleryImageId,
+            fileId: c.fileId,
             caption: c.caption,
+            provenance: c.provenance,
+            scope: (c.linkGalleryImageId === null ? 'file' : 'gallery') as 'gallery' | 'file',
             createdById: c.createdById,
             createdAt: c.createdAt.toISOString(),
             isMain: c.isMain,

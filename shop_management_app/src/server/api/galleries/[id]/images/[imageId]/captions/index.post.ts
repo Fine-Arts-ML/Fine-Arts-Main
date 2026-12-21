@@ -1,5 +1,11 @@
 // POST /api/galleries/[id]/images/[imageId]/captions
-// Creates a caption in the global caption pool and links it to a gallery image
+// Creates a caption in the global pool (provenance 'manual') and links it to a
+// gallery image.
+//
+// Scope: the new link is GALLERY-scoped (gallery_image_id set), so adding a caption
+// from one gallery never mutates another gallery's selection or any file-level row.
+// `file_id` is populated on every row (both scopes carry it) to keep file-level
+// lookups and the CHECK constraint meaningful.
 
 import { db } from '~/lib/db'
 import { galleryImageCaptions, galleryImages, galleries, captions } from '~/lib/gallery-schema'
@@ -60,7 +66,7 @@ export default defineEventHandler(async (event) => {
       throw createError({ statusCode: 404, statusMessage: 'Image not found in this gallery' })
     }
 
-    // Check if caption already exists in the global pool (case-insensitive)
+    // Check if caption already exists in the global pool (case-insensitive dedupe)
     let captionId: number
     const existingCaption = await db.select()
       .from(captions)
@@ -70,21 +76,24 @@ export default defineEventHandler(async (event) => {
     if (existingCaption.length > 0) {
       captionId = existingCaption[0].captionId
     } else {
-      // Create new caption in the global pool
+      // Create new caption in the global pool — hand-written, so provenance 'manual'
       const newCaption = await db.insert(captions)
         .values({
           caption: trimmedCaption,
           createdById: user.id,
+          provenance: 'manual',
         })
         .returning({ captionId: captions.captionId })
-      
+
       if (!newCaption[0]) {
         throw createError({ statusCode: 500, statusMessage: 'Failed to create caption' })
       }
       captionId = newCaption[0].captionId
     }
 
-    // Check if this link already exists
+    // Check if this GALLERY-scoped link already exists for this image.
+    // A file-level link of the same caption is NOT a conflict — the picker may list
+    // it as an available default without it being "already applied" here.
     const existingLink = await db.select()
       .from(galleryImageCaptions)
       .where(and(
@@ -97,10 +106,11 @@ export default defineEventHandler(async (event) => {
       throw createError({ statusCode: 409, statusMessage: 'This caption is already linked to this image' })
     }
 
-    // Create the caption link
+    // Create the gallery-scoped link. fileId is always populated.
     const newLink = await db.insert(galleryImageCaptions)
       .values({
         galleryImageId: imageId,
+        fileId: imageCheck[0].fileId,
         captionId: captionId,
         isMain: false,
         createdById: user.id,
@@ -108,15 +118,17 @@ export default defineEventHandler(async (event) => {
       .returning({
         id: galleryImageCaptions.id,
         galleryImageId: galleryImageCaptions.galleryImageId,
+        fileId: galleryImageCaptions.fileId,
         captionId: galleryImageCaptions.captionId,
         isMain: galleryImageCaptions.isMain,
         createdById: galleryImageCaptions.createdById,
         createdAt: galleryImageCaptions.createdAt,
       })
 
-    // Fetch the actual caption text from the pool
+    // Fetch the actual caption text + provenance from the pool
     const captionData = await db.select({
       caption: captions.caption,
+      provenance: captions.provenance,
     })
       .from(captions)
       .where(eq(captions.captionId, captionId))
@@ -130,7 +142,10 @@ export default defineEventHandler(async (event) => {
       id: newLink[0].id,
       captionId: newLink[0].captionId,
       galleryImageId: newLink[0].galleryImageId,
+      fileId: newLink[0].fileId,
       caption: captionData[0].caption,
+      provenance: captionData[0].provenance,
+      scope: 'gallery' as const,
       isMain: newLink[0].isMain,
       createdById: newLink[0].createdById,
       createdAt: newLink[0].createdAt.toISOString(),

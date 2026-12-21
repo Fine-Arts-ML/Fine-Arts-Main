@@ -1,9 +1,18 @@
 // PUT /api/galleries/[id]/images/[imageId]/captions/[captionId]
-// Updates a caption in the global caption pool and optionally toggles isMain
+//
+// TWO DIFFERENT SCOPES, deliberately:
+//   - `caption` text is updated in the GLOBAL POOL. A caption is one shared row, so
+//     renaming it changes the text everywhere that caption is linked. This is
+//     pre-existing behaviour and matches the pool's dedupe design.
+//   - `isMain` is updated on the GALLERY-SCOPED link only, so each gallery can pick
+//     its own main caption for the same file (per-gallery selection).
+//
+// The isMain write is pinned to gallery_image_id and guarded with isNotNull, so a
+// file-level link (gallery_image_id IS NULL) can never be flipped from here.
 
 import { db } from '~/lib/db'
 import { galleryImageCaptions, galleryImages, galleries, captions } from '~/lib/gallery-schema'
-import { eq, and, sql } from 'drizzle-orm'
+import { eq, and, sql, isNotNull } from 'drizzle-orm'
 
 export default defineEventHandler(async (event) => {
   try {
@@ -66,13 +75,14 @@ export default defineEventHandler(async (event) => {
       .set({ caption: trimmedCaption })
       .where(eq(captions.captionId, captionId))
 
-    // Update isMain if provided
+    // Update isMain on this gallery-scoped link only (never file-level rows).
     if (isMain !== undefined) {
       await db.update(galleryImageCaptions)
         .set({ isMain: isMain })
         .where(and(
           eq(galleryImageCaptions.captionId, captionId),
-          eq(galleryImageCaptions.galleryImageId, imageId)
+          eq(galleryImageCaptions.galleryImageId, imageId),
+          isNotNull(galleryImageCaptions.galleryImageId)
         ))
     }
 

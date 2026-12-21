@@ -1,13 +1,28 @@
 // Gallery Composable
 // Provides gallery CRUD operations and state management
 
+// Provenance of the caption TEXT — who/what authored it.
+// Distinct from `source` below, which describes which VIEW surfaced the caption.
+export type CaptionProvenance = 'manual' | 'ai'
+
+// Which SCOPE the link uses:
+//   'gallery' — applies to this image within this gallery (per-gallery choice)
+//   'file'    — applies to the file everywhere (AI default / pre-gallery caption)
+export type CaptionScope = 'gallery' | 'file'
+
 export interface GalleryImageCaption {
   id: number
-  galleryImageId: number
+  galleryImageId: number | null
+  fileId?: number | null
   captionId: number
   caption: string
   isMain: boolean
-  source: 'shop' | 'gallery'
+  /** Which view surfaced this caption (pre-existing field; not provenance) */
+  source?: 'shop' | 'gallery'
+  /** Who authored the caption text */
+  provenance?: CaptionProvenance
+  /** Which scope the link uses */
+  scope?: CaptionScope
   createdById: number
   createdAt: string
 }

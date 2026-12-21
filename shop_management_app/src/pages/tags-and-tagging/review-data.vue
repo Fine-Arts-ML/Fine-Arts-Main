@@ -5,6 +5,8 @@ import { useTagPipeline } from '~/composables/useTagPipeline'
 import {
   Tag,
   FileText,
+  Type,
+  Layers,
   CheckCircle,
   XCircle,
   Loader2,
@@ -34,6 +36,8 @@ useHead({
 })
 
 // ========== Types ==========
+type ContentFilter = 'all' | 'tags' | 'descriptions' | 'captions'
+
 interface StagedTag {
   id: number
   name: string
@@ -45,49 +49,70 @@ interface StagedDescription {
   createdAt: string
 }
 
+interface StagedCaption {
+  id: number
+  caption: string
+  createdAt: string
+}
+
 interface FileStagedData {
   fileId: string
   fileName: string
   filePath: string
   tags: StagedTag[]
   descriptions: StagedDescription[]
+  captions: StagedCaption[]
 }
 
 interface ApiResponse {
   success: boolean
   tagsByFile: Record<string, StagedTag[]>
   descriptionsByFile: Record<string, StagedDescription[]>
+  captionsByFile: Record<string, StagedCaption[]>
   fileMetadata: Record<string, { fileName: string; filePath: string }>
   summary: {
     totalFilesWithTags: number
     totalFilesWithDescriptions: number
+    totalFilesWithCaptions: number
     totalStagedTags: number
     totalStagedDescriptions: number
+    totalStagedCaptions: number
   }
 }
 
 // ========== State ==========
 const loading = ref(true)
 const pushing = ref(false)
-const pushLoading = ref<'tags' | 'descriptions' | 'both' | null>(null)
+const pushLoading = ref<'tags' | 'descriptions' | 'captions' | 'both' | 'all' | null>(null)
 const message = ref<{ type: 'success' | 'error'; text: string } | null>(null)
-const activeTab = ref<'tags' | 'descriptions'>('tags')
+// `activeFilter` replaces the old tab bar: one table, four visibility states.
+const activeFilter = ref<ContentFilter>('all')
 const selectedFilesSet = ref<Set<string>>(new Set())
 const fileDataMap = ref<Map<string, FileStagedData>>(new Map())
 const summary = ref({
   totalFilesWithTags: 0,
   totalFilesWithDescriptions: 0,
+  totalFilesWithCaptions: 0,
   totalStagedTags: 0,
   totalStagedDescriptions: 0,
+  totalStagedCaptions: 0,
 })
 
 // For adding new tags
 const newTagInput = ref('')
 const addingTagTo = ref<string | null>(null)
 
+// For renaming a single staged tag pill in place
+const editingTagId = ref<number | null>(null)
+const editingTagText = ref('')
+
 // For editing descriptions
 const editingDescId = ref<number | null>(null)
 const editingDescText = ref('')
+
+// For editing captions
+const editingCapId = ref<number | null>(null)
+const editingCapText = ref('')
 
 // Expansion state for file rows (tags/descriptions collapsible)
 const expandedFiles = ref<Set<string>>(new Set())
@@ -95,7 +120,7 @@ const expandedFiles = ref<Set<string>>(new Set())
 // ========== Delete by File State ==========
 const showDeleteConfirm = ref(false)
 const deleteTargetFileIds = ref<string[]>([])
-const deleteType = ref<'tags' | 'descriptions' | 'both'>('both')
+const deleteType = ref<DeleteTypeOption>('all')
 const deleting = ref(false)
 
 // Toggle file row expansion
@@ -126,8 +151,59 @@ const allSelected = computed(() => {
   return fileList.value.every(f => selectedFilesSet.value.has(f.fileId))
 })
 
-const tagsOnlyFiles = computed(() => fileList.value.filter(f => f.tags.length > 0))
-const descOnlyFiles = computed(() => fileList.value.filter(f => f.descriptions.length > 0))
+const tagFileCount = computed(() => fileList.value.filter(f => f.tags.length > 0).length)
+const descFileCount = computed(() => fileList.value.filter(f => f.descriptions.length > 0).length)
+const captionFileCount = computed(() => fileList.value.filter(f => f.captions.length > 0).length)
+
+/**
+ * Single source of truth for what the table renders.
+ * Previously each tab iterated the full fileList, so every tab appeared to show all
+ * data - only the per-type sub-blocks were ever hidden.
+ */
+const visibleFiles = computed(() => {
+  switch (activeFilter.value) {
+    case 'tags':
+      return fileList.value.filter(f => f.tags.length > 0)
+    case 'descriptions':
+      return fileList.value.filter(f => f.descriptions.length > 0)
+    case 'captions':
+      return fileList.value.filter(f => f.captions.length > 0)
+    default:
+      return fileList.value
+  }
+})
+
+/** Filter chips rendered in the filter bar, each with a live count. */
+const filterOptions = computed<Array<{ id: ContentFilter; label: string; count: number }>>(() => [
+  { id: 'all', label: 'All', count: fileList.value.length },
+  { id: 'tags', label: 'Tags', count: tagFileCount.value },
+  { id: 'descriptions', label: 'Descriptions', count: descFileCount.value },
+  { id: 'captions', label: 'Captions', count: captionFileCount.value },
+])
+
+/**
+ * Options for the delete dialog, driven from data so the button markup stays in one
+ * place. 'both' keeps its historical meaning (tags + descriptions, no captions).
+ */
+type DeleteTypeOption = 'tags' | 'descriptions' | 'captions' | 'both' | 'all'
+const deleteTypeOptions: Array<{ id: DeleteTypeOption; label: string }> = [
+  { id: 'tags', label: 'Tags' },
+  { id: 'descriptions', label: 'Descriptions' },
+  { id: 'captions', label: 'Captions' },
+  { id: 'both', label: 'Tags + Desc' },
+  { id: 'all', label: 'Everything' },
+]
+
+/** True when every visible row is selected (drives the header select-all checkbox). */
+const allVisibleSelected = computed(() =>
+  visibleFiles.value.length > 0 &&
+  visibleFiles.value.every(f => selectedFilesSet.value.has(f.fileId))
+)
+
+/** How many of the currently visible rows are selected. */
+const visibleSelectedCount = computed(() =>
+  visibleFiles.value.filter(f => selectedFilesSet.value.has(f.fileId)).length
+)
 
 // ========== Methods ==========
 async function fetchStagedData() {
@@ -142,26 +218,41 @@ async function fetchStagedData() {
       const map = new Map<string, FileStagedData>()
       const fileMetadata = result.fileMetadata || {}
 
-      // Build file list from tags
-      for (const [fileId, tags] of Object.entries(result.tagsByFile)) {
-        if (!map.has(fileId)) {
-          const meta = fileMetadata[fileId] || { fileName: fileId, filePath: fileId }
-          map.set(fileId, { fileId, fileName: meta.fileName, filePath: meta.filePath, tags: [], descriptions: [] })
+      const emptyRow = (fileId: string): FileStagedData => {
+        const meta = fileMetadata[fileId] || { fileName: fileId, filePath: fileId }
+        return {
+          fileId,
+          fileName: meta.fileName,
+          filePath: meta.filePath,
+          tags: [],
+          descriptions: [],
+          captions: [],
         }
+      }
+
+      // Build file list from tags
+      for (const [fileId, tags] of Object.entries(result.tagsByFile || {})) {
+        if (!map.has(fileId)) map.set(fileId, emptyRow(fileId))
         map.get(fileId)!.tags = tags
       }
 
       // Build file list from descriptions
-      for (const [fileId, descriptions] of Object.entries(result.descriptionsByFile)) {
-        if (!map.has(fileId)) {
-          const meta = fileMetadata[fileId] || { fileName: fileId, filePath: fileId }
-          map.set(fileId, { fileId, fileName: meta.fileName, filePath: meta.filePath, tags: [], descriptions: [] })
-        }
+      for (const [fileId, descriptions] of Object.entries(result.descriptionsByFile || {})) {
+        if (!map.has(fileId)) map.set(fileId, emptyRow(fileId))
         map.get(fileId)!.descriptions = descriptions
       }
 
+      // Build file list from captions
+      for (const [fileId, captions] of Object.entries(result.captionsByFile || {})) {
+        if (!map.has(fileId)) map.set(fileId, emptyRow(fileId))
+        map.get(fileId)!.captions = captions
+      }
+
       fileDataMap.value = map
-      summary.value = result.summary
+      summary.value = {
+        ...summary.value,
+        ...result.summary,
+      }
     }
   } catch (error: any) {
     message.value = { type: 'error', text: error.message || 'Failed to fetch staged data' }
@@ -182,19 +273,37 @@ function toggleFileSelection(fileId: string) {
   }
 }
 
+/** Select every row currently visible under the active filter. */
 function selectAll() {
   const newSet = new Set<string>()
-  for (const file of fileList.value) {
+  for (const file of visibleFiles.value) {
     newSet.add(file.fileId)
   }
   selectedFilesSet.value = newSet
 }
 
+/**
+ * Deselect only the visible rows, preserving any selection made under a
+ * different filter — otherwise switching filters would silently lose work.
+ */
 function deselectAll() {
-  selectedFilesSet.value = new Set()
+  const newSet = new Set(selectedFilesSet.value)
+  for (const file of visibleFiles.value) {
+    newSet.delete(file.fileId)
+  }
+  selectedFilesSet.value = newSet
 }
 
-async function pushToProduction(type: 'tags' | 'descriptions' | 'both') {
+/** Toggle every visible row at once (used by the table header checkbox). */
+function toggleSelectAllVisible() {
+  if (allVisibleSelected.value) {
+    deselectAll()
+  } else {
+    selectAll()
+  }
+}
+
+async function pushToProduction(type: 'tags' | 'descriptions' | 'captions' | 'both' | 'all') {
   pushLoading.value = type
   pushing.value = true
   message.value = null
@@ -212,9 +321,13 @@ async function pushToProduction(type: 'tags' | 'descriptions' | 'both') {
     })
 
     if (result.success) {
+      // Surface skipped captions (e.g. file not in oc_filecache) instead of hiding them
+      const skipped = Array.isArray(result.captionsSkipped) ? result.captionsSkipped.length : 0
+      const skippedNote = skipped > 0 ? `, ${skipped} caption(s) skipped` : ''
+
       message.value = {
         type: 'success',
-        text: `Successfully pushed ${type}: ${result.tagsPushed || 0} tags, ${result.descriptionsPushed || 0} descriptions`,
+        text: `Successfully pushed ${type}: ${result.tagsPushed || 0} tags, ${result.descriptionsPushed || 0} descriptions, ${result.captionsPushed || 0} captions${skippedNote}`,
       }
       // Refresh data
       await fetchStagedData()
@@ -268,6 +381,45 @@ async function removeTag(fileId: string, tagId: number) {
   }
 }
 
+function startEditingTag(tag: StagedTag) {
+  editingTagId.value = tag.id
+  editingTagText.value = tag.name
+}
+
+function cancelEditingTag() {
+  editingTagId.value = null
+  editingTagText.value = ''
+}
+
+/**
+ * Rename a staged tag. Implemented as remove + add rather than a dedicated
+ * endpoint: the staging tag rows are session-scoped and orphaned tag rows are
+ * cleaned up automatically, so re-adding under the new name is equivalent.
+ */
+async function saveEditingTag(fileId: string, tagId: number) {
+  const nextName = editingTagText.value.trim()
+  if (!nextName) {
+    message.value = { type: 'error', text: 'Tag name cannot be empty' }
+    return
+  }
+
+  try {
+    await $fetch('/api/settings/rag-index/staging/update', {
+      method: 'PUT',
+      body: { operation: 'remove_tag', targetId: tagId, fileId, data: {} },
+    })
+    await $fetch('/api/settings/rag-index/staging/update', {
+      method: 'PUT',
+      body: { operation: 'add_tag', targetId: 0, fileId, data: { tagName: nextName } },
+    })
+    editingTagId.value = null
+    editingTagText.value = ''
+    await fetchStagedData()
+  } catch (error: any) {
+    message.value = { type: 'error', text: error.message || 'Failed to rename tag' }
+  }
+}
+
 function startEditingDesc(desc: StagedDescription) {
   editingDescId.value = desc.id
   editingDescText.value = desc.description
@@ -294,6 +446,47 @@ async function saveEditingDesc(fileId: string, descId: number) {
     await fetchStagedData()
   } catch (error: any) {
     message.value = { type: 'error', text: error.message || 'Failed to save description' }
+  }
+}
+
+function startEditingCaption(cap: StagedCaption) {
+  editingCapId.value = cap.id
+  editingCapText.value = cap.caption
+}
+
+function cancelEditingCaption() {
+  editingCapId.value = null
+  editingCapText.value = ''
+}
+
+async function saveEditingCaption(fileId: string, capId: number) {
+  try {
+    await $fetch('/api/settings/rag-index/staging/update', {
+      method: 'PUT',
+      body: {
+        operation: 'update_caption',
+        targetId: capId,
+        fileId,
+        data: { caption: editingCapText.value },
+      },
+    })
+    editingCapId.value = null
+    editingCapText.value = ''
+    await fetchStagedData()
+  } catch (error: any) {
+    message.value = { type: 'error', text: error.message || 'Failed to save caption' }
+  }
+}
+
+async function deleteCaption(fileId: string, capId: number) {
+  try {
+    await $fetch('/api/settings/rag-index/staging/delete', {
+      method: 'DELETE',
+      query: { type: 'caption', id: String(capId) },
+    })
+    await fetchStagedData()
+  } catch (error: any) {
+    message.value = { type: 'error', text: error.message || 'Failed to delete caption' }
   }
 }
 
@@ -419,14 +612,15 @@ onMounted(() => {
 
     <!-- Empty State -->
     <div v-else-if="!hasData" class="flex flex-col items-center justify-center py-20">
-      <Tag class="w-16 h-16 text-gray-400 mb-4" />
-      <h3 class="text-xl font-semibold text-gray-900 dark:text-gray-100 mb-2">No Staged Data</h3>
-      <p class="text-gray-600 dark:text-gray-400 mb-6 text-center max-w-md">
-        There are no staged tags or descriptions to review. Generate tags or descriptions on the "Tags & Descriptions" page first.
+      <Layers class="w-16 h-16 text-muted-foreground mb-4" />
+      <h3 class="text-xl font-semibold text-foreground mb-2">No Staged Data</h3>
+      <p class="text-sm text-muted-foreground mb-6 text-center max-w-md">
+        There are no staged tags, descriptions or captions to review. Generate them on the
+        "Tags & Descriptions" page first.
       </p>
       <NuxtLink
         to="/tags-and-tagging/tags"
-        class="flex items-center gap-2 px-4 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700 transition-colors"
+        class="inline-flex items-center gap-2 h-10 px-4 rounded-md text-sm font-medium transition-colors bg-primary text-primary-foreground hover:bg-primary/90 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
       >
         Go to Tags & Descriptions
       </NuxtLink>
@@ -435,344 +629,409 @@ onMounted(() => {
     <!-- Main Content -->
     <div v-else class="space-y-4">
       <!-- Summary Cards -->
-      <div class="grid grid-cols-2 md:grid-cols-4 gap-4">
-        <div class="bg-white dark:bg-gray-800 p-4 rounded-lg border border-gray-200 dark:border-gray-700">
-          <p class="text-sm text-gray-600 dark:text-gray-400">Files with Tags</p>
-          <p class="text-2xl font-bold text-gray-900 dark:text-gray-100">{{ summary.totalFilesWithTags }}</p>
+      <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 mb-6">
+        <div class="bg-card border border-border rounded-lg p-4 text-center">
+          <div class="text-2xl font-bold text-foreground">{{ fileList.length }}</div>
+          <div class="text-sm text-muted-foreground mt-1">Files Staged</div>
         </div>
-        <div class="bg-white dark:bg-gray-800 p-4 rounded-lg border border-gray-200 dark:border-gray-700">
-          <p class="text-sm text-gray-600 dark:text-gray-400">Files with Descriptions</p>
-          <p class="text-2xl font-bold text-gray-900 dark:text-gray-100">{{ summary.totalFilesWithDescriptions }}</p>
+        <div class="bg-card border border-border rounded-lg p-4 text-center">
+          <div class="text-2xl font-bold text-blue-600 dark:text-blue-400">{{ summary.totalStagedTags }}</div>
+          <div class="text-sm text-muted-foreground mt-1">Staged Tags</div>
         </div>
-        <div class="bg-white dark:bg-gray-800 p-4 rounded-lg border border-gray-200 dark:border-gray-700">
-          <p class="text-sm text-gray-600 dark:text-gray-400">Total Staged Tags</p>
-          <p class="text-2xl font-bold text-blue-600 dark:text-blue-400">{{ summary.totalStagedTags }}</p>
+        <div class="bg-card border border-border rounded-lg p-4 text-center">
+          <div class="text-2xl font-bold text-purple-600 dark:text-purple-400">{{ summary.totalStagedDescriptions }}</div>
+          <div class="text-sm text-muted-foreground mt-1">Staged Descriptions</div>
         </div>
-        <div class="bg-white dark:bg-gray-800 p-4 rounded-lg border border-gray-200 dark:border-gray-700">
-          <p class="text-sm text-gray-600 dark:text-gray-400">Total Staged Descriptions</p>
-          <p class="text-2xl font-bold text-purple-600 dark:text-purple-400">{{ summary.totalStagedDescriptions }}</p>
+        <div class="bg-card border border-border rounded-lg p-4 text-center">
+          <div class="text-2xl font-bold text-teal-600 dark:text-teal-400">{{ summary.totalStagedCaptions }}</div>
+          <div class="text-sm text-muted-foreground mt-1">Staged Captions</div>
         </div>
       </div>
 
-      <!-- Tab Navigation -->
-      <div class="flex gap-1 bg-gray-100 dark:bg-gray-800 p-1 rounded-lg w-fit">
-        <button
-          @click="activeTab = 'tags'"
-          class="flex items-center gap-2 px-4 py-2 rounded-md text-sm font-medium transition-colors"
-          :class="activeTab === 'tags' ? 'bg-white dark:bg-gray-700 text-gray-900 dark:text-gray-100 shadow-sm' : 'text-gray-600 dark:text-gray-400 hover:text-gray-900 dark:hover:text-gray-100'"
-        >
-          <Tag class="w-4 h-4" />
-          Tags ({{ summary.totalStagedTags }})
-        </button>
-        <button
-          @click="activeTab = 'descriptions'"
-          class="flex items-center gap-2 px-4 py-2 rounded-md text-sm font-medium transition-colors"
-          :class="activeTab === 'descriptions' ? 'bg-white dark:bg-gray-700 text-gray-900 dark:text-gray-100 shadow-sm' : 'text-gray-600 dark:text-gray-400 hover:text-gray-900 dark:hover:text-gray-100'"
-        >
-          <FileText class="w-4 h-4" />
-          Descriptions ({{ summary.totalStagedDescriptions }})
-        </button>
-      </div>
-
-      <!-- Tab Content: Tags (with inline file selection) -->
-      <div v-if="activeTab === 'tags'" class="bg-white dark:bg-gray-800 rounded-lg border border-gray-200 dark:border-gray-700 overflow-hidden">
-        <!-- Section Header -->
-        <div class="p-4 border-b border-gray-200 dark:border-gray-700 flex items-center justify-between">
-          <div class="flex items-center gap-2">
-            <span class="text-blue-500">●</span>
-            <h3 class="font-medium text-gray-900 dark:text-gray-100">Staged Tags ({{ summary.totalStagedTags }})</h3>
+      <!-- ===== Action bar (above the table) ===== -->
+      <div class="bg-muted rounded-t-lg border border-border px-4 py-3">
+        <div class="flex items-center justify-between flex-wrap gap-3">
+          <div class="flex items-center gap-3">
+            <span class="text-sm text-muted-foreground">
+              <template v-if="hasSelectedFiles">
+                {{ selectedCount }} file(s) selected — only selected will be pushed
+              </template>
+              <template v-else>
+                Select rows, or push everything currently staged
+              </template>
+            </span>
+          
           </div>
-          <!-- Selection Controls -->
-          <div class="flex items-center gap-2">
-            <button
-              @click.stop="selectAll"
-              class="px-3 py-1.5 text-xs font-medium text-gray-700 dark:text-gray-300 bg-white dark:bg-gray-700 border border-gray-300 dark:border-gray-600 rounded-md hover:bg-gray-50 dark:hover:bg-gray-600"
+          <div class="flex items-center gap-2 flex-wrap">
+              <button
+              v-if="hasSelectedFiles"
+              @click="openBulkDeleteConfirm"
+              :disabled="deleting"
+              class="inline-flex items-center gap-2 h-9 px-3 rounded-md text-sm font-medium transition-colors bg-destructive text-destructive-foreground hover:bg-destructive/90 disabled:pointer-events-none disabled:opacity-50 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
             >
-              Select All
+              <Trash2 class="w-4 h-4" />
+              Delete Selected
             </button>
             <button
-              @click.stop="deselectAll"
-              class="px-3 py-1.5 text-xs font-medium text-gray-700 dark:text-gray-300 bg-white dark:bg-gray-700 border border-gray-300 dark:border-gray-600 rounded-md hover:bg-gray-50 dark:hover:bg-gray-600"
+              @click="pushToProduction('tags')"
+              :disabled="pushing"
+              class="inline-flex items-center gap-2 h-9 px-3 rounded-md text-sm font-medium transition-colors bg-primary text-primary-foreground hover:bg-primary/90 disabled:pointer-events-none disabled:opacity-50 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
             >
-              Deselect All
+              <component :is="pushLoading === 'tags' ? Loader2 : Tag" class="w-4 h-4" :class="{ 'animate-spin': pushLoading === 'tags' }" />
+              Push Tags
+            </button>
+            <button
+              @click="pushToProduction('descriptions')"
+              :disabled="pushing"
+              class="inline-flex items-center gap-2 h-9 px-3 rounded-md text-sm font-medium transition-colors bg-primary text-primary-foreground hover:bg-primary/90 disabled:pointer-events-none disabled:opacity-50 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
+            >
+              <component :is="pushLoading === 'descriptions' ? Loader2 : FileText" class="w-4 h-4" :class="{ 'animate-spin': pushLoading === 'descriptions' }" />
+              Push Descriptions
+            </button>
+            <button
+              @click="pushToProduction('captions')"
+              :disabled="pushing"
+              class="inline-flex items-center gap-2 h-9 px-3 rounded-md text-sm font-medium transition-colors bg-primary text-primary-foreground hover:bg-primary/90 disabled:pointer-events-none disabled:opacity-50 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
+            >
+              <component :is="pushLoading === 'captions' ? Loader2 : Type" class="w-4 h-4" :class="{ 'animate-spin': pushLoading === 'captions' }" />
+              Push Captions
+            </button>
+            <button
+              @click="pushToProduction('all')"
+              :disabled="pushing"
+               class="inline-flex items-center gap-2 h-9 px-3 rounded-md text-sm font-medium transition-colors bg-primary text-primary-foreground hover:bg-primary/90 disabled:pointer-events-none disabled:opacity-50 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
+            >
+              <component :is="pushLoading === 'all' ? Loader2 : Upload" class="w-4 h-4" :class="{ 'animate-spin': pushLoading === 'all' }" />
+              Push All
             </button>
           </div>
         </div>
-        
-        <!-- File List Items -->
-        <div class="divide-y divide-gray-200 dark:divide-gray-700">
-          <div
-            v-for="file in fileList"
-            :key="file.fileId"
-            class="p-4 space-y-3"
-            :class="selectedFilesSet.has(file.fileId) ? 'bg-blue-50/50 dark:bg-blue-900/10' : ''"
+      </div>
+
+      <!-- ===== Filter bar ===== -->
+      <div class="bg-muted/50 border-x border-border px-4 py-3 flex items-center justify-between gap-4 flex-wrap">
+        <div class="flex items-center gap-2 flex-wrap" role="tablist" aria-label="Filter staged rows by content type">
+          <button
+            v-for="option in filterOptions"
+            :key="option.id"
+            @click="activeFilter = option.id"
+            :aria-selected="activeFilter === option.id"
+            :class="activeFilter === option.id
+              ? 'bg-background text-foreground border-border shadow-sm'
+              : 'bg-transparent text-muted-foreground border-transparent hover:text-foreground hover:bg-background/60'"
+            class="inline-flex items-center gap-2 h-9 px-3 rounded-md text-sm font-medium border transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
           >
-            <!-- File Header Row (always visible) -->
-            <div class="flex items-center gap-3">
-              <!-- Expand/Collapse Chevron -->
-              <button
-                @click.stop="toggleFileExpansion(file.fileId)"
-                class="flex-shrink-0 text-gray-400 hover:text-gray-600 dark:hover:text-gray-300 transition-colors"
-              >
-                <ChevronUp v-if="isFileExpanded(file.fileId)" class="w-4 h-4" />
-                <ChevronDown v-else class="w-4 h-4" />
+            <component
+              :is="option.id === 'tags' ? Tag : option.id === 'descriptions' ? FileText : option.id === 'captions' ? Type : Layers"
+              class="w-4 h-4"
+            />
+            {{ option.label }}
+            <span class="text-xs font-semibold px-1.5 py-0.5 rounded-full bg-secondary text-secondary-foreground">
+              {{ option.count }}
+            </span>
+          </button>
+        </div>
+
+      </div>
+
+      <!-- ===== Unified staged-data table ===== -->
+      <div class="bg-card border border-t-0 border-border rounded-b-lg overflow-hidden">
+        <!-- Empty state for the active filter -->
+        <div v-if="visibleFiles.length === 0" class="px-4 py-12 text-center">
+          <p class="text-sm text-muted-foreground">
+            No staged rows match this filter.
+          </p>
+        </div>
+
+        <!-- Table header -->
+        <div
+          v-else
+          class="grid grid-cols-[2.5rem_1fr_10rem_7rem_3rem] items-center gap-3 bg-muted border-b border-border px-4 py-3"
+        >
+          <button
+            @click="toggleSelectAllVisible"
+            class="justify-self-start"
+            :title="allVisibleSelected ? 'Deselect all shown' : 'Select all shown'"
+          >
+            <component :is="allVisibleSelected ? SquareCheck : Square" class="w-5 h-5 text-muted-foreground hover:text-foreground" />
+          </button>
+          <div class="text-xs font-semibold uppercase tracking-wider text-muted-foreground">File</div>
+          <div class="text-xs font-semibold uppercase tracking-wider text-muted-foreground">Staged Content</div>
+          <div class="text-xs font-semibold uppercase tracking-wider text-muted-foreground">Counts</div>
+          <div class="text-xs font-semibold uppercase tracking-wider text-muted-foreground text-right">Actions</div>
+        </div>
+
+        <!-- Rows -->
+        <div v-if="visibleFiles.length > 0" class="divide-y divide-border">
+          <div
+            v-for="file in visibleFiles"
+            :key="file.fileId"
+            class="px-4 py-3 hover:bg-muted/50 transition-colors"
+            :class="selectedFilesSet.has(file.fileId) ? 'bg-accent/40' : ''"
+          >
+            <!-- Row: summary -->
+            <div class="grid grid-cols-[2.5rem_1fr_10rem_7rem_3rem] items-center gap-3">
+              <button @click="toggleFileSelection(file.fileId)" class="justify-self-start">
+                <component :is="selectedFilesSet.has(file.fileId) ? SquareCheck : Square" class="w-5 h-5 text-muted-foreground hover:text-foreground" />
               </button>
-              
-              <!-- Delete File Button -->
-              <button
-                @click.stop="openDeleteConfirm(file.fileId)"
-                class="flex-shrink-0 text-red-400 hover:text-red-600 dark:hover:text-red-400 transition-colors"
-                title="Delete all staging data for this file"
-              >
-                <Trash2 class="w-4 h-4" />
-              </button>
-              
-              <!-- Selection Checkbox -->
-              <button
-                @click.stop="toggleFileSelection(file.fileId)"
-                class="flex-shrink-0"
-              >
-                <component :is="selectedFilesSet.has(file.fileId) ? SquareCheck : Square" class="w-5 h-5 text-gray-400 hover:text-gray-600 dark:hover:text-gray-300" />
-              </button>
-              
-              <!-- Thumbnail Preview (for image files) -->
-              <div v-if="isImageFile(file.fileName)" class="flex-shrink-0">
-                <img
-                  :src="`/api/files/preview-proxy/${file.fileId}?x=64&y=64`"
-                  :alt="file.fileName"
-                  class="w-12 h-12 rounded object-cover border border-gray-200 dark:border-gray-700"
-                  loading="lazy"
-                />
+
+              <div class="flex items-center gap-3 min-w-0">
+                <button
+                  @click.stop="toggleFileExpansion(file.fileId)"
+                  class="flex-shrink-0 text-muted-foreground hover:text-foreground transition-colors"
+                  :title="isFileExpanded(file.fileId) ? 'Collapse' : 'Expand'"
+                >
+                  <ChevronUp v-if="isFileExpanded(file.fileId)" class="w-4 h-4" />
+                  <ChevronDown v-else class="w-4 h-4" />
+                </button>
+
+                <div v-if="isImageFile(file.fileName)" class="flex-shrink-0">
+                  <img
+                    :src="`/api/files/preview-proxy/${file.fileId}?x=64&y=64`"
+                    :alt="file.fileName"
+                    class="w-10 h-10 rounded-md object-cover border border-border"
+                    loading="lazy"
+                  />
+                </div>
+
+                <div class="min-w-0">
+                  <p class="text-sm text-foreground truncate max-w-xs">{{ file.fileName }}</p>
+                  <p class="text-xs text-muted-foreground truncate max-w-xs">{{ file.filePath }}</p>
+                </div>
               </div>
-              
-              <!-- File Info -->
-              <div class="flex-1 min-w-0">
-                <h4 class="text-sm font-medium text-gray-900 dark:text-gray-100 truncate">{{ file.fileName }}</h4>
-                <p class="text-xs text-gray-500 dark:text-gray-400 truncate">{{ file.filePath }}</p>
+
+              <!-- Content type chips present on this row -->
+              <div class="flex items-center gap-1.5 flex-wrap">
+                <span
+                  v-if="file.tags.length"
+                  class="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium bg-blue-100 text-blue-800 dark:bg-blue-900/30 dark:text-blue-300"
+                >Tags</span>
+                <span
+                  v-if="file.descriptions.length"
+                  class="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium bg-purple-100 text-purple-800 dark:bg-purple-900/30 dark:text-purple-300"
+                >Desc</span>
+                <span
+                  v-if="file.captions.length"
+                  class="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium bg-teal-100 text-teal-800 dark:bg-teal-900/30 dark:text-teal-300"
+                >Caption</span>
               </div>
-              
-              <!-- Count Badges -->
-              <div class="flex items-center gap-2 flex-shrink-0">
-                <span v-if="file.tags.length" class="text-xs px-2 py-0.5 bg-blue-100 dark:bg-blue-900/30 text-blue-700 dark:text-blue-300 rounded-full">
-                  {{ file.tags.length }} tag(s)
-                </span>
-                <span v-if="file.descriptions.length" class="text-xs px-2 py-0.5 bg-purple-100 dark:bg-purple-900/30 text-purple-700 dark:text-purple-300 rounded-full">
-                  {{ file.descriptions.length }} desc(s)
-                </span>
+
+              <div class="text-xs text-muted-foreground">
+                {{ file.tags.length }}t · {{ file.descriptions.length }}d · {{ file.captions.length }}c
+              </div>
+
+              <div class="flex items-center justify-end gap-1">
+                <button
+                  @click="openDeleteConfirm(file.fileId)"
+                  class="inline-flex h-9 w-9 items-center justify-center rounded-md transition-colors text-muted-foreground hover:bg-destructive/10 hover:text-destructive focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
+                  title="Delete staged data for this file"
+                >
+                  <Trash2 class="w-4 h-4" />
+                </button>
               </div>
             </div>
-            
-            <!-- Collapsible Review Data (only visible when expanded) -->
-            <div v-if="isFileExpanded(file.fileId)" class="mt-3 pt-3 border-t border-gray-200 dark:border-gray-700 space-y-3">
-              <!-- Tags Display -->
+
+            <!-- Expanded detail -->
+            <div v-if="isFileExpanded(file.fileId)" class="mt-3 pt-3 border-t border-border space-y-4">
+              <!-- Tags -->
               <div>
-                <label class="block text-xs font-medium text-gray-600 dark:text-gray-400 mb-1.5">Staged Tags:</label>
-                <div v-if="file.tags.length" class="flex flex-wrap gap-2">
+                <label class="block text-xs font-medium text-muted-foreground mb-1.5">Staged Tags</label>
+
+                <!-- No tags yet: show the add control so a file is never a dead end -->
+                <p v-if="file.tags.length === 0" class="text-sm text-muted-foreground italic mb-2">
+                  No staged tags for this file
+                </p>
+
+                <div v-else class="flex flex-wrap gap-1.5">
                   <span
                     v-for="tag in file.tags"
                     :key="tag.id"
-                    class="inline-flex items-center gap-1 px-3 py-1 rounded-full text-sm bg-gray-100 dark:bg-gray-700 text-gray-800 dark:text-gray-200"
+                    class="group inline-flex items-center gap-1 pl-2.5 pr-1.5 py-0.5 rounded-full text-xs font-medium bg-blue-100 text-blue-800 dark:bg-blue-900/30 dark:text-blue-300"
                   >
-                    {{ tag.name }}
-                    <button
-                      @click.stop="removeTag(file.fileId, tag.id)"
-                      class="p-0.5 rounded-full hover:bg-gray-200 dark:hover:bg-gray-600 transition-colors"
-                    >
-                      <X class="w-3 h-3" />
-                    </button>
+                    <!-- Inline rename -->
+                    <input
+                      v-if="editingTagId === tag.id"
+                      v-model="editingTagText"
+                      @keyup.enter="saveEditingTag(file.fileId, tag.id)"
+                      @keyup.escape="cancelEditingTag"
+                      class="w-32 px-1.5 py-0.5 text-xs rounded border border-input bg-background text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1"
+                      placeholder="Tag name"
+                    />
+                    <template v-else>{{ tag.name }}</template>
+
+                    <!-- Per-tag actions -->
+                    <template v-if="editingTagId !== tag.id">
+                      <button
+                        @click.stop="startEditingTag(tag)"
+                        class="inline-flex h-4 w-4 items-center justify-center rounded-full hover:bg-blue-200 dark:hover:bg-blue-800/60 focus-visible:ring-1 focus-visible:ring-ring"
+                        title="Rename tag"
+                      >
+                        <Pencil class="w-2.5 h-2.5" />
+                      </button>
+                      <button
+                        @click.stop="removeTag(file.fileId, tag.id)"
+                        class="inline-flex h-4 w-4 items-center justify-center rounded-full hover:bg-blue-200 dark:hover:bg-blue-800/60 focus-visible:ring-1 focus-visible:ring-ring"
+                        title="Remove tag from this file"
+                      >
+                        <X class="w-2.5 h-2.5" />
+                      </button>
+                    </template>
+                    <template v-else>
+                      <button
+                        @click.stop="saveEditingTag(file.fileId, tag.id)"
+                        class="inline-flex h-4 w-4 items-center justify-center rounded-full hover:bg-blue-200 dark:hover:bg-blue-800/60"
+                        title="Save tag name"
+                      >
+                        <Check class="w-2.5 h-2.5" />
+                      </button>
+                      <button
+                        @click.stop="cancelEditingTag"
+                        class="inline-flex h-4 w-4 items-center justify-center rounded-full hover:bg-blue-200 dark:hover:bg-blue-800/60"
+                        title="Cancel"
+                      >
+                        <X class="w-2.5 h-2.5" />
+                      </button>
+                    </template>
                   </span>
                 </div>
-                <div v-else class="text-sm text-gray-500 dark:text-gray-400 italic">
-                  No tags for this file
-                </div>
-              </div>
-              
-              <!-- Add Tag Input -->
-              <div class="flex gap-2">
-                <button
-                  v-if="!addingTagTo || addingTagTo !== file.fileId"
-                  @click.stop="addingTagTo = file.fileId; newTagInput = ''"
-                  class="flex items-center gap-1 text-sm text-blue-600 dark:text-blue-400 hover:underline"
-                >
-                  <Plus class="w-3 h-3" />
-                  Add Tag
-                </button>
-                <template v-else>
-                  <input
-                    v-model="newTagInput"
-                    :key="file.fileId"
-                    type="text"
-                    placeholder="Enter tag name"
-                    class="flex-1 px-3 py-1.5 text-sm border border-gray-300 dark:border-gray-600 rounded-lg bg-white dark:bg-gray-700 text-gray-900 dark:text-gray-100 focus:outline-none focus:ring-2 focus:ring-blue-500"
-                    @keyup.enter="addTagToFile(file.fileId)"
-                    @keydown.escape="addingTagTo = null"
-                  />
-                  <button
-                    @click.stop="addTagToFile(file.fileId)"
-                    :disabled="!newTagInput.trim()"
-                    class="flex items-center gap-1 px-3 py-1.5 text-sm bg-blue-600 text-white rounded-lg hover:bg-blue-700 disabled:opacity-50 disabled:cursor-not-allowed"
-                  >
-                    <Check class="w-3 h-3" />
-                    Add
-                  </button>
-                  <button
-                    @click.stop="addingTagTo = null"
-                    class="flex items-center gap-1 px-3 py-1.5 text-sm text-gray-600 dark:text-gray-400 hover:bg-gray-100 dark:hover:bg-gray-700 rounded-lg"
-                  >
-                    <X class="w-3 h-3" />
-                    Cancel
-                  </button>
-                </template>
-              </div>
-            </div>
-          </div>
-        </div>
-      </div>
 
-      <!-- Tab Content: Descriptions (with inline file selection) -->
-      <div v-else-if="activeTab === 'descriptions'" class="bg-white dark:bg-gray-800 rounded-lg border border-gray-200 dark:border-gray-700 overflow-hidden">
-        <!-- Section Header -->
-        <div class="p-4 border-b border-gray-200 dark:border-gray-700 flex items-center justify-between">
-          <div class="flex items-center gap-2">
-            <span class="text-purple-500">●</span>
-            <h3 class="font-medium text-gray-900 dark:text-gray-100">Staged Descriptions ({{ summary.totalStagedDescriptions }})</h3>
-          </div>
-          <!-- Selection Controls -->
-          <div class="flex items-center gap-2">
-            <button
-              @click.stop="selectAll"
-              class="px-3 py-1.5 text-xs font-medium text-gray-700 dark:text-gray-300 bg-white dark:bg-gray-700 border border-gray-300 dark:border-gray-600 rounded-md hover:bg-gray-50 dark:hover:bg-gray-600"
-            >
-              Select All
-            </button>
-            <button
-              @click.stop="deselectAll"
-              class="px-3 py-1.5 text-xs font-medium text-gray-700 dark:text-gray-300 bg-white dark:bg-gray-700 border border-gray-300 dark:border-gray-600 rounded-md hover:bg-gray-50 dark:hover:bg-gray-600"
-            >
-              Deselect All
-            </button>
-          </div>
-        </div>
-        
-        <!-- File List Items -->
-        <div class="divide-y divide-gray-200 dark:divide-gray-700">
-          <div
-            v-for="file in fileList"
-            :key="file.fileId"
-            class="p-4 space-y-3"
-            :class="selectedFilesSet.has(file.fileId) ? 'bg-blue-50/50 dark:bg-blue-900/10' : ''"
-          >
-            <!-- File Header Row (always visible) -->
-            <div class="flex items-center gap-3">
-              <!-- Expand/Collapse Chevron -->
-              <button
-                @click.stop="toggleFileExpansion(file.fileId)"
-                class="flex-shrink-0 text-gray-400 hover:text-gray-600 dark:hover:text-gray-300 transition-colors"
-              >
-                <ChevronUp v-if="isFileExpanded(file.fileId)" class="w-4 h-4" />
-                <ChevronDown v-else class="w-4 h-4" />
-              </button>
-              
-              <!-- Delete File Button -->
-              <button
-                @click.stop="openDeleteConfirm(file.fileId)"
-                class="flex-shrink-0 text-red-400 hover:text-red-600 dark:hover:text-red-400 transition-colors"
-                title="Delete all staging data for this file"
-              >
-                <Trash2 class="w-4 h-4" />
-              </button>
-              
-              <!-- Selection Checkbox -->
-              <button
-                @click.stop="toggleFileSelection(file.fileId)"
-                class="flex-shrink-0"
-              >
-                <component :is="selectedFilesSet.has(file.fileId) ? SquareCheck : Square" class="w-5 h-5 text-gray-400 hover:text-gray-600 dark:hover:text-gray-300" />
-              </button>
-              
-              <!-- Thumbnail Preview (for image files) -->
-              <div v-if="isImageFile(file.fileName)" class="flex-shrink-0">
-                <img
-                  :src="`/api/files/preview-proxy/${file.fileId}?x=64&y=64`"
-                  :alt="file.fileName"
-                  class="w-12 h-12 rounded object-cover border border-gray-200 dark:border-gray-700"
-                  loading="lazy"
-                />
-              </div>
-              
-              <!-- File Info -->
-              <div class="flex-1 min-w-0">
-                <h4 class="text-sm font-medium text-gray-900 dark:text-gray-100 truncate">{{ file.fileName }}</h4>
-                <p class="text-xs text-gray-500 dark:text-gray-400 truncate">{{ file.filePath }}</p>
-              </div>
-              
-              <!-- Count Badges -->
-              <div class="flex items-center gap-2 flex-shrink-0">
-                <span v-if="file.tags.length" class="text-xs px-2 py-0.5 bg-blue-100 dark:bg-blue-900/30 text-blue-700 dark:text-blue-300 rounded-full">
-                  {{ file.tags.length }} tag(s)
-                </span>
-                <span v-if="file.descriptions.length" class="text-xs px-2 py-0.5 bg-purple-100 dark:bg-purple-900/30 text-purple-700 dark:text-purple-300 rounded-full">
-                  {{ file.descriptions.length }} desc(s)
-                </span>
-              </div>
-            </div>
-            
-            <!-- Collapsible Review Data (only visible when expanded) -->
-            <div v-if="isFileExpanded(file.fileId)" class="mt-3 pt-3 border-t border-gray-200 dark:border-gray-700 space-y-3">
-              <!-- Descriptions Display -->
-              <div>
-                <label class="block text-xs font-medium text-gray-600 dark:text-gray-400 mb-1.5">Staged Descriptions:</label>
-                <div v-if="file.descriptions.length === 0" class="text-sm text-gray-500 dark:text-gray-400 italic">
-                  No descriptions for this file
-                </div>
-                <div v-else class="space-y-3">
-                  <div
-                    v-for="desc in file.descriptions"
-                    :key="desc.id"
-                    class="group"
+                <!-- Add a tag to this file -->
+                <div class="mt-2 flex items-center gap-2">
+                  <template v-if="addingTagTo === file.fileId">
+                    <input
+                      v-model="newTagInput"
+                      @keyup.enter="addTagToFile(file.fileId)"
+                      @keyup.escape="addingTagTo = null; newTagInput = ''"
+                      class="h-8 w-40 px-3 text-sm border border-input rounded-md bg-background text-foreground placeholder:text-muted-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
+                      placeholder="New tag..."
+                    />
+                    <button
+                      @click="addTagToFile(file.fileId)"
+                      :disabled="!newTagInput.trim()"
+                      class="inline-flex items-center gap-1 h-8 px-3 rounded-md text-sm font-medium transition-colors bg-primary text-primary-foreground hover:bg-primary/90 disabled:pointer-events-none disabled:opacity-50"
+                    >
+                      <Plus class="w-3 h-3" />
+                      Add
+                    </button>
+                    <button
+                      @click="addingTagTo = null; newTagInput = ''"
+                      class="inline-flex items-center h-8 px-3 rounded-md text-sm font-medium transition-colors hover:bg-accent"
+                    >
+                      Cancel
+                    </button>
+                  </template>
+                  <button
+                    v-else
+                    @click="addingTagTo = file.fileId; newTagInput = ''"
+                    class="inline-flex items-center gap-1 h-8 px-3 rounded-md text-sm font-medium transition-colors border border-input bg-background hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
                   >
-                    <!-- Display Mode -->
+                    <Plus class="w-3 h-3" />
+                    Add Tag
+                  </button>
+                </div>
+              </div>
+
+              <!-- Descriptions -->
+              <div v-if="file.descriptions.length">
+                <label class="block text-xs font-medium text-muted-foreground mb-1.5">Staged Descriptions</label>
+                <div class="space-y-2">
+                  <div v-for="desc in file.descriptions" :key="desc.id" class="group">
                     <div v-if="editingDescId !== desc.id" class="flex items-start gap-3">
-                      <div class="flex-1 p-3 bg-gray-50 dark:bg-gray-700/50 rounded-lg border border-gray-200 dark:border-gray-600">
-                        <p class="text-sm text-gray-800 dark:text-gray-200 whitespace-pre-wrap">{{ desc.description }}</p>
+                      <div class="flex-1 p-3 bg-muted rounded-md border border-border">
+                        <p class="text-sm text-foreground whitespace-pre-wrap">{{ desc.description }}</p>
                       </div>
-                      <div class="flex gap-1 opacity-0 group-hover:opacity-100 transition-opacity flex-shrink-0">
+                      <div class="flex gap-1 flex-shrink-0">
                         <button
                           @click.stop="startEditingDesc(desc)"
-                          class="p-1.5 rounded-lg hover:bg-gray-200 dark:hover:bg-gray-600 transition-colors"
+                          class="inline-flex h-9 w-9 items-center justify-center rounded-md transition-colors text-muted-foreground hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
                           title="Edit"
                         >
-                          <Pencil class="w-4 h-4 text-gray-600 dark:text-gray-400" />
+                          <Pencil class="w-4 h-4" />
                         </button>
                         <button
                           @click.stop="deleteDescription(file.fileId, desc.id)"
-                          class="p-1.5 rounded-lg hover:bg-red-100 dark:hover:bg-red-900/20 transition-colors"
+                          class="inline-flex h-9 w-9 items-center justify-center rounded-md transition-colors text-muted-foreground hover:bg-destructive/10 hover:text-destructive focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
                           title="Delete"
                         >
-                          <Trash2 class="w-4 h-4 text-red-600 dark:text-red-400" />
+                          <Trash2 class="w-4 h-4" />
                         </button>
                       </div>
                     </div>
-
-                    <!-- Edit Mode -->
                     <div v-else class="flex flex-col gap-2">
                       <textarea
                         v-model="editingDescText"
                         rows="4"
-                        class="w-full px-3 py-2 text-sm border border-gray-300 dark:border-gray-600 rounded-lg bg-white dark:bg-gray-700 text-gray-900 dark:text-gray-100 focus:outline-none focus:ring-2 focus:ring-blue-500 resize-vertical"
+                        class="w-full px-3 py-2 text-sm border border-input rounded-md bg-background text-foreground placeholder:text-muted-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 resize-vertical"
                       />
                       <div class="flex gap-2">
                         <button
                           @click.stop="saveEditingDesc(file.fileId, desc.id)"
                           :disabled="!editingDescText.trim()"
-                          class="flex items-center gap-1 px-3 py-1.5 text-sm bg-blue-600 text-white rounded-lg hover:bg-blue-700 disabled:opacity-50 disabled:cursor-not-allowed"
+                          class="inline-flex items-center gap-1 h-9 px-3 rounded-md text-sm font-medium transition-colors bg-primary text-primary-foreground hover:bg-primary/90 disabled:pointer-events-none disabled:opacity-50"
                         >
                           <Save class="w-3 h-3" />
                           Save
                         </button>
                         <button
                           @click.stop="cancelEditingDesc"
-                          class="flex items-center gap-1 px-3 py-1.5 text-sm text-gray-600 dark:text-gray-400 hover:bg-gray-100 dark:hover:bg-gray-700 rounded-lg"
+                          class="inline-flex items-center gap-1 h-9 px-3 rounded-md text-sm font-medium transition-colors hover:bg-accent"
+                        >
+                          Cancel
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <!-- Captions -->
+              <div v-if="file.captions.length">
+                <label class="block text-xs font-medium text-muted-foreground mb-1.5">Staged Captions</label>
+                <div class="space-y-2">
+                  <div v-for="cap in file.captions" :key="cap.id" class="group">
+                    <div v-if="editingCapId !== cap.id" class="flex items-start gap-3">
+                      <div class="flex-1 p-3 bg-muted rounded-md border border-border">
+                        <p class="text-sm font-medium text-foreground">{{ cap.caption }}</p>
+                        <p class="mt-1 text-xs text-muted-foreground">
+                          AI-generated · becomes a file-level default on push
+                        </p>
+                      </div>
+                      <div class="flex gap-1 flex-shrink-0">
+                        <button
+                          @click.stop="startEditingCaption(cap)"
+                          class="inline-flex h-9 w-9 items-center justify-center rounded-md transition-colors text-muted-foreground hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
+                          title="Edit"
+                        >
+                          <Pencil class="w-4 h-4" />
+                        </button>
+                        <button
+                          @click.stop="deleteCaption(file.fileId, cap.id)"
+                          class="inline-flex h-9 w-9 items-center justify-center rounded-md transition-colors text-muted-foreground hover:bg-destructive/10 hover:text-destructive focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
+                          title="Delete"
+                        >
+                          <Trash2 class="w-4 h-4" />
+                        </button>
+                      </div>
+                    </div>
+                    <div v-else class="flex flex-col gap-2">
+                      <input
+                        v-model="editingCapText"
+                        type="text"
+                        class="w-full px-3 py-2 text-sm border border-input rounded-md bg-background text-foreground placeholder:text-muted-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
+                        placeholder="Caption / title"
+                      />
+                      <div class="flex gap-2">
+                        <button
+                          @click.stop="saveEditingCaption(file.fileId, cap.id)"
+                          :disabled="!editingCapText.trim()"
+                          class="inline-flex items-center gap-1 h-9 px-3 rounded-md text-sm font-medium transition-colors bg-primary text-primary-foreground hover:bg-primary/90 disabled:pointer-events-none disabled:opacity-50"
+                        >
+                          <Save class="w-3 h-3" />
+                          Save
+                        </button>
+                        <button
+                          @click.stop="cancelEditingCaption"
+                          class="inline-flex items-center gap-1 h-9 px-3 rounded-md text-sm font-medium transition-colors hover:bg-accent"
                         >
                           Cancel
                         </button>
@@ -782,58 +1041,6 @@ onMounted(() => {
                 </div>
               </div>
             </div>
-            <!-- End of collapsible review data -->
-          </div>
-        </div>
-      </div>
-
-      <!-- Bulk Actions Bar -->
-      <div
-        v-if="hasData"
-        class="bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-lg p-4"
-      >
-        <div class="flex items-center justify-between flex-wrap gap-3">
-          <div class="flex items-center gap-3">
-            <span class="text-sm text-gray-600 dark:text-gray-400">
-              <template v-if="hasSelectedFiles">{{ selectedCount }} file(s) selected — only selected will be pushed</template>
-              <template v-else>Click files above to select, or push all</template>
-            </span>
-            <!-- Bulk Delete Button -->
-            <button
-              v-if="hasSelectedFiles"
-              @click="openBulkDeleteConfirm"
-              :disabled="deleting"
-              class="flex items-center gap-2 px-4 py-2 text-sm bg-red-600 text-white rounded-lg hover:bg-red-700 disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
-            >
-              <Trash2 class="w-4 h-4" />
-              Delete Selected
-            </button>
-          </div>
-          <div class="flex items-center gap-2 flex-wrap">
-            <button
-              @click="pushToProduction('tags')"
-              :disabled="pushing"
-              class="flex items-center gap-2 px-4 py-2 text-sm bg-blue-600 text-white rounded-lg hover:bg-blue-700 disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
-            >
-              <component :is="pushLoading === 'tags' ? Loader2 : Tag" class="w-4 h-4" :class="{ 'animate-spin': pushLoading === 'tags' }" />
-              Push Tags Only
-            </button>
-            <button
-              @click="pushToProduction('descriptions')"
-              :disabled="pushing"
-              class="flex items-center gap-2 px-4 py-2 text-sm bg-purple-600 text-white rounded-lg hover:bg-purple-700 disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
-            >
-              <component :is="pushLoading === 'descriptions' ? Loader2 : FileText" class="w-4 h-4" :class="{ 'animate-spin': pushLoading === 'descriptions' }" />
-              Push Descriptions
-            </button>
-            <button
-              @click="pushToProduction('both')"
-              :disabled="pushing"
-              class="flex items-center gap-2 px-4 py-2 text-sm bg-green-600 text-white rounded-lg hover:bg-green-700 disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
-            >
-              <component :is="pushLoading === 'both' ? Loader2 : CheckCircle" class="w-4 h-4" :class="{ 'animate-spin': pushLoading === 'both' }" />
-              Push Both
-            </button>
           </div>
         </div>
       </div>
@@ -841,55 +1048,49 @@ onMounted(() => {
   </div>
 
   <!-- Delete Confirmation Dialog -->
-  <div v-if="showDeleteConfirm" class="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50" @click.self="cancelDelete">
-    <div class="bg-white dark:bg-gray-800 rounded-lg shadow-xl max-w-md w-full p-6">
-      <h3 class="text-lg font-semibold text-gray-900 dark:text-gray-100 mb-2">Delete Staging Data</h3>
-      <p class="text-sm text-gray-600 dark:text-gray-400 mb-4">
-        Are you sure you want to delete staging data for
+  <div
+    v-if="showDeleteConfirm"
+    class="fixed inset-0 z-50 flex items-center justify-center p-4 bg-background/80 backdrop-blur-sm"
+    @click.self="cancelDelete"
+  >
+    <div class="bg-card border border-border rounded-xl shadow-xl max-w-md w-full p-6">
+      <h3 class="text-lg font-semibold text-foreground mb-2">Delete Staged Data</h3>
+      <p class="text-sm text-muted-foreground mb-4">
+        Remove staged
         <span v-if="deleteTargetFileIds.length > 1">{{ deleteTargetFileIds.length }} files</span>
-        <span v-else>this file</span>?
+        <span v-else>1 file</span>? Staged rows are deleted; generated production data is untouched.
       </p>
-      
+
       <!-- Delete Type Selection -->
       <div class="mb-4">
-        <label class="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">Delete:</label>
-        <div class="flex gap-2">
+        <label class="block text-xs font-medium text-muted-foreground uppercase tracking-wider mb-2">Delete:</label>
+        <div class="flex gap-2 flex-wrap">
           <button
-            @click="deleteType = 'tags'"
-            :class="deleteType === 'tags' ? 'bg-blue-600 text-white' : 'bg-gray-100 dark:bg-gray-700 text-gray-700 dark:text-gray-300'"
-            class="flex-1 px-3 py-2 text-sm rounded-lg transition-colors"
+            v-for="option in deleteTypeOptions"
+            :key="option.id"
+            @click="deleteType = option.id"
+            :class="deleteType === option.id
+              ? 'bg-destructive text-destructive-foreground border-destructive'
+              : 'bg-background text-foreground border-input hover:bg-accent'"
+            class="flex-1 min-w-[7rem] h-9 px-3 rounded-md text-sm font-medium border transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
           >
-            Tags Only
-          </button>
-          <button
-            @click="deleteType = 'descriptions'"
-            :class="deleteType === 'descriptions' ? 'bg-blue-600 text-white' : 'bg-gray-100 dark:bg-gray-700 text-gray-700 dark:text-gray-300'"
-            class="flex-1 px-3 py-2 text-sm rounded-lg transition-colors"
-          >
-            Descriptions Only
-          </button>
-          <button
-            @click="deleteType = 'both'"
-            :class="deleteType === 'both' ? 'bg-blue-600 text-white' : 'bg-gray-100 dark:bg-gray-700 text-gray-700 dark:text-gray-300'"
-            class="flex-1 px-3 py-2 text-sm rounded-lg transition-colors"
-          >
-            Both
+            {{ option.label }}
           </button>
         </div>
       </div>
-      
-      <div class="flex gap-2 justify-end">
+
+      <div class="flex gap-2 justify-end border-t border-border pt-4">
         <button
           @click="cancelDelete"
           :disabled="deleting"
-          class="px-4 py-2 text-sm text-gray-700 dark:text-gray-300 bg-gray-100 dark:bg-gray-700 rounded-lg hover:bg-gray-200 dark:hover:bg-gray-600 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+          class="inline-flex items-center h-9 px-3 rounded-md text-sm font-medium transition-colors border border-input bg-background hover:bg-accent disabled:pointer-events-none disabled:opacity-50 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
         >
           Cancel
         </button>
         <button
           @click="confirmDelete"
           :disabled="deleting"
-          class="px-4 py-2 text-sm text-white bg-red-600 rounded-lg hover:bg-red-700 transition-colors disabled:opacity-50 disabled:cursor-not-allowed flex items-center gap-2"
+          class="inline-flex items-center gap-2 h-9 px-3 rounded-md text-sm font-medium transition-colors bg-destructive text-destructive-foreground hover:bg-destructive/90 disabled:pointer-events-none disabled:opacity-50 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
         >
           <Loader2 v-if="deleting" class="w-4 h-4 animate-spin" />
           <span v-else>Delete</span>

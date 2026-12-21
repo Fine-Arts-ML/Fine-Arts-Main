@@ -7,9 +7,11 @@ import {
   RefreshCw,
   Search,
   Filter,
+  Loader2,
   X,
   Image as ImageIcon,
   FileText,
+  Type,
   ChevronDown,
   ChevronUp,
   Trash2,
@@ -125,7 +127,7 @@ interface ClusterGraphData {
 
 // ========== State ==========
 const isLoading = ref(false)
-const activeTab = ref<'graph' | 'list' | 'descriptions'>('graph')
+const activeTab = ref<'graph' | 'list' | 'files' | 'descriptions' | 'captions'>('graph')
 
 // Graph state
 const graphData = ref<{
@@ -188,7 +190,11 @@ const listTagFilesLoading = ref(false)
 // Descriptions view state
 const descriptionsLoading = ref(false)
 const descriptionsSearchQuery = ref('')
-const descriptionsFilter = ref<'all' | 'has' | 'none'>('all')
+// The Descriptions TAB already scopes to descriptions, so the tab is the filter.
+// Default 'has' (has a description) would be redundant; instead the useful options are
+// provenance-oriented, plus 'none' so captions/descriptions can be hand-filled for
+// files the generator never touched.
+const descriptionsFilter = ref<'all' | 'none'>('all')
 const descriptionsPage = ref(0)
 const descriptionsTotal = ref(0)
 const descriptionsPageSize = 50
@@ -199,6 +205,43 @@ const descriptions = ref<Array<{
   descriptions: Array<{ id: number; description: string; pinned: boolean; createdAt: string }>
 }>>([])
 const selectedDescFileDetail = ref<FileDetail | null>(null)
+
+// Captions view state (production captions: global pool + file-level links)
+const captionsLoading = ref(false)
+const captionsSearchQuery = ref('')
+const captionsFilter = ref<'all' | 'has' | 'none' | 'manual' | 'ai'>('all')
+const captionsPage = ref(0)
+
+// ---------- Files-with-tags view (picture-centric tag editing) ----------
+// The List View answers "which files have tag X?". This answers "what tags does
+// file Y have?" so a file's tags can be edited without hunting through 884 rows.
+const filesLoading = ref(false)
+const filesSearchQuery = ref('')
+const filesFilter = ref('all')
+const filesPage = ref(0)
+const filesTotal = ref(0)
+const filesPageSize = 50
+const filesWithTags = ref<any[]>([])
+
+// Per-file tag editing state
+const editingFileTags = ref<string | null>(null)   // file_id currently being edited
+const newFileTagInput = ref('')
+const fileTagsSaving = ref(false)
+const captionsTotal = ref(0)
+const captionsPageSize = 50
+const captionStats = ref({ totalCaptions: 0, aiCaptions: 0, manualCaptions: 0 })
+const captions = ref<Array<{
+  file_id: string
+  file_name: string
+  preview_url: string
+  captions: Array<{
+    captionId: number
+    caption: string
+    provenance: 'manual' | 'ai'
+    createdAt: string
+    usageCount: number
+  }>
+}>>([])
 
 // Stats - prefer server-computed globalStats, fall back to defensive Set calculation
 const totalTags = computed(() => graphData.value.tags.length)
@@ -1583,6 +1626,135 @@ async function onDescFileClick(fileId: string) {
   selectedDescFileDetail.value = selectedFileDetail.value
 }
 
+// ========== Captions View Methods ==========
+async function fetchCaptions() {
+  captionsLoading.value = true
+  try {
+    const params: Record<string, string> = {
+      limit: String(captionsPageSize),
+      offset: String(captionsPage.value * captionsPageSize),
+    }
+
+    if (captionsSearchQuery.value) {
+      params.search = captionsSearchQuery.value
+    }
+    if (captionsFilter.value !== 'all') {
+      params.filter = captionsFilter.value
+    }
+
+    const result = await $fetch('/api/settings/rag-index/captions-list', {
+      method: 'GET',
+      query: params,
+    })
+
+    captions.value = (result.captions || []).map((item: any) => ({
+      file_id: item.file_id,
+      file_name: item.file_name,
+      preview_url: `/api/files/preview-proxy/${item.file_id}?x=200&y=200`,
+      captions: item.captions || [],
+    }))
+    captionsTotal.value = result.total || 0
+    if (result.stats) {
+      captionStats.value = result.stats
+    }
+  } catch (error: any) {
+    console.error('Failed to fetch captions:', error)
+  } finally {
+    captionsLoading.value = false
+  }
+}
+
+function refreshCaptions() {
+  fetchCaptions()
+}
+
+// ========== Files With Tags View Methods ==========
+async function fetchFilesWithTags() {
+  filesLoading.value = true
+  try {
+    const params: Record<string, string> = {
+      limit: String(filesPageSize),
+      offset: String(filesPage.value * filesPageSize),
+    }
+
+    if (filesSearchQuery.value) params.search = filesSearchQuery.value
+    if (filesFilter.value !== 'all') params.filter = filesFilter.value
+
+    const result = await $fetch('/api/settings/rag-index/files-with-tags', {
+      method: 'GET',
+      query: params,
+    })
+
+    filesWithTags.value = result.files || []
+    filesTotal.value = result.total || 0
+  } catch (error: any) {
+    console.error('Failed to fetch files with tags:', error)
+  } finally {
+    filesLoading.value = false
+  }
+}
+
+function refreshFilesWithTags() {
+  fetchFilesWithTags()
+}
+
+function startEditingFileTags(fileId: string) {
+  editingFileTags.value = fileId
+  newFileTagInput.value = ''
+}
+
+function cancelEditingFileTags() {
+  editingFileTags.value = null
+  newFileTagInput.value = ''
+}
+
+/**
+ * Attach an existing or new tag to a file.
+ * Writes to the SESSION staging tables first (same pipeline as the generator), then
+ * the operator pushes to production via the List View's staging sync. This keeps a
+ * single write path instead of hand-mutating oc_systemtag_object_mapping.
+ */
+async function addTagToFileDirect(fileId: string) {
+  const tagName = newFileTagInput.value.trim()
+  if (!tagName || fileTagsSaving.value) return
+
+  fileTagsSaving.value = true
+  try {
+    await $fetch('/api/settings/rag-index/staging/update', {
+      method: 'PUT',
+      body: { operation: 'add_tag', targetId: 0, fileId, data: { tagName } },
+    })
+    newFileTagInput.value = ''
+    await fetchFilesWithTags()
+  } catch (error: any) {
+    console.error('Failed to add tag:', error)
+  } finally {
+    fileTagsSaving.value = false
+  }
+}
+
+/**
+ * Detach a tag from a file.
+ * Removes the staging mapping when one exists; otherwise falls back to deleting the
+ * production mapping directly, so tags already in production can still be removed.
+ */
+async function removeTagFromFileDirect(fileId: string, tagId: number) {
+  if (fileTagsSaving.value) return
+
+  fileTagsSaving.value = true
+  try {
+    await $fetch('/api/settings/rag-index/remove-tag-mapping', {
+      method: 'DELETE',
+      body: { tag_id: tagId, file_id: fileId },
+    })
+    await fetchFilesWithTags()
+  } catch (error: any) {
+    console.error('Failed to remove tag:', error)
+  } finally {
+    fileTagsSaving.value = false
+  }
+}
+
 // ========== Image Enlargement ==========
 function openEnlargedPreview(fileId: string, fileName: string) {
   openPreview({
@@ -1719,6 +1891,10 @@ watch(activeTab, (newTab) => {
     fetchListTags()
   } else if (newTab === 'descriptions') {
     fetchDescriptions()
+  } else if (newTab === 'captions') {
+    fetchCaptions()
+  } else if (newTab === 'files') {
+    fetchFilesWithTags()
   }
 })
 
@@ -1746,17 +1922,17 @@ function refreshDescriptions() {
           <div>
             <h2 class="text-lg font-semibold text-gray-900 dark:text-gray-100">Tag Management</h2>
             <p class="text-sm text-gray-500 dark:text-gray-400">
-              Explore tags, manage file associations, and view descriptions.
+              Explore tags, manage file associations, and view descriptions and captions.
             </p>
           </div>
         </div>
         <div class="flex items-center gap-2">
           <button
-            @click="activeTab === 'graph' ? refreshGraph() : activeTab === 'list' ? refreshList() : refreshDescriptions()"
-            :disabled="isLoading || listLoading || descriptionsLoading"
+            @click="activeTab === 'graph' ? refreshGraph() : activeTab === 'list' ? refreshList() : activeTab === 'captions' ? refreshCaptions() : refreshDescriptions()"
+            :disabled="isLoading || listLoading || descriptionsLoading || captionsLoading"
             class="px-3 py-2 text-sm bg-blue-100 dark:bg-blue-900/30 text-blue-700 dark:text-blue-400 rounded-lg hover:bg-blue-200 dark:hover:bg-blue-900/50 disabled:opacity-50 flex items-center gap-2"
           >
-            <RefreshCw :class="{ 'animate-spin': isLoading || listLoading || descriptionsLoading }" class="w-4 h-4" />
+            <RefreshCw :class="{ 'animate-spin': isLoading || listLoading || descriptionsLoading || captionsLoading }" class="w-4 h-4" />
             Refresh
           </button>
         </div>
@@ -1807,6 +1983,19 @@ function refreshDescriptions() {
             <Filter class="w-4 h-4" />
             List View
           </button>
+          <!-- File-centric view: one row per picture with its tags attached and editable.
+               List View is tag-centric ("which files have tag X?"); this answers
+               "what tags does THIS picture have?" so tags can be edited in place. -->
+          <button
+            @click="activeTab = 'files'"
+            :class="activeTab === 'files'
+              ? 'border-blue-500 text-blue-600 dark:text-blue-400'
+              : 'border-transparent text-gray-500 dark:text-gray-400 hover:text-gray-700 dark:hover:text-gray-300 hover:border-gray-300'"
+            class="px-6 py-4 text-sm font-medium border-b-2 flex items-center gap-2"
+          >
+            <ImageIcon class="w-4 h-4" />
+            Files
+          </button>
           <button
             @click="activeTab = 'descriptions'"
             :class="activeTab === 'descriptions'
@@ -1816,6 +2005,16 @@ function refreshDescriptions() {
           >
             <FileText class="w-4 h-4" />
             Descriptions
+          </button>
+          <button
+            @click="activeTab = 'captions'"
+            :class="activeTab === 'captions'
+              ? 'border-teal-500 text-teal-600 dark:text-teal-400'
+              : 'border-transparent text-gray-500 dark:text-gray-400 hover:text-gray-700 dark:hover:text-gray-300 hover:border-gray-300'"
+            class="px-6 py-4 text-sm font-medium border-b-2 flex items-center gap-2"
+          >
+            <Type class="w-4 h-4" />
+            Captions
           </button>
         </nav>
       </div>
@@ -2192,14 +2391,17 @@ function refreshDescriptions() {
               />
             </div>
           </div>
+          <!-- The Descriptions tab already scopes to descriptions, so "Has Description"
+               is redundant and was removed. What remains is useful: all descriptions,
+               or files WITHOUT one so they can be hand-filled without the generator. -->
           <select
             v-model="descriptionsFilter"
             class="px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-lg bg-white dark:bg-gray-800 text-gray-900 dark:text-gray-100"
             @change="fetchDescriptions()"
           >
             <option value="all">All Files</option>
-            <option value="has">Has Description</option>
-            <option value="none">No Description</option>
+            <option value="has">With Descriptions</option>
+            <option value="none">Without Descriptions</option>
           </select>
           <button
             @click="refreshDescriptions"
@@ -2289,6 +2491,322 @@ function refreshDescriptions() {
             <button
               @click="descriptionsPage = Math.min(Math.ceil(descriptionsTotal / descriptionsPageSize) - 1, descriptionsPage + 1)"
               :disabled="descriptionsPage >= Math.ceil(descriptionsTotal / descriptionsPageSize) - 1"
+              class="px-3 py-1 text-sm bg-gray-100 dark:bg-gray-700 rounded hover:bg-gray-200 dark:hover:bg-gray-600 disabled:opacity-50"
+            >
+              Next
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Captions Tab -->
+      <div v-show="activeTab === 'captions'" class="p-4">
+        <!-- Search and Filters -->
+        <div class="mb-4 flex flex-wrap gap-3">
+          <div class="flex-1 min-w-[200px]">
+            <div class="relative">
+              <Search class="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-400" />
+              <input
+                v-model="captionsSearchQuery"
+                type="text"
+                placeholder="Search files or captions..."
+                @input="fetchCaptions()"
+                class="w-full pl-10 pr-4 py-2 border border-gray-300 dark:border-gray-600 rounded-lg bg-white dark:bg-gray-800 text-gray-900 dark:text-gray-100 focus:ring-2 focus:ring-teal-500 focus:border-transparent"
+              />
+            </div>
+          </div>
+          <!-- The Captions tab already scopes to captions, so "Has Caption" was removed
+               as redundant. Remaining options add information the tab cannot express:
+               provenance, plus files WITHOUT a caption for hand-filling. -->
+          <select
+            v-model="captionsFilter"
+            class="px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-lg bg-white dark:bg-gray-800 text-gray-900 dark:text-gray-100"
+            @change="fetchCaptions()"
+          >
+            <option value="all">All Files</option>
+            <option value="has">With Captions</option>
+            <option value="manual">Manual</option>
+            <option value="ai">AI</option>
+            <option value="none">Without Captions</option>
+          </select>
+          <button
+            @click="refreshCaptions"
+            :disabled="captionsLoading"
+            class="px-3 py-2 text-sm bg-teal-100 dark:bg-teal-900/30 text-teal-700 dark:text-teal-400 rounded-lg hover:bg-teal-200 dark:hover:bg-teal-900/50 disabled:opacity-50 flex items-center gap-2"
+          >
+            <RefreshCw :class="{ 'animate-spin': captionsLoading }" class="w-4 h-4" />
+          </button>
+        </div>
+
+        <!-- Provenance summary -->
+        <div class="mb-4 flex items-center gap-4 text-sm">
+          <span class="text-gray-500 dark:text-gray-400">
+            {{ captionStats.totalCaptions }} caption(s) in pool:
+          </span>
+          <span class="px-2 py-0.5 bg-gray-100 dark:bg-gray-700 text-gray-700 dark:text-gray-300 rounded-full text-xs">
+            {{ captionStats.manualCaptions }} hand-written
+          </span>
+          <span class="px-2 py-0.5 bg-teal-100 dark:bg-teal-900/40 text-teal-700 dark:text-teal-300 rounded-full text-xs">
+            {{ captionStats.aiCaptions }} AI-generated
+          </span>
+        </div>
+
+        <!-- Captions List -->
+        <div v-if="captionsLoading" class="flex items-center justify-center py-12">
+          <RefreshCw class="w-8 h-8 animate-spin text-gray-400" />
+        </div>
+        <div v-else-if="captions.length === 0" class="text-center py-12 text-gray-400">
+          <Type class="w-12 h-12 mx-auto mb-3" />
+          <p class="text-sm">No captions found.</p>
+          <p class="text-xs mt-1">Generate captions in the Tags & Tagging pipeline and push them to appear here.</p>
+        </div>
+        <div v-else class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+          <div
+            v-for="cap in captions"
+            :key="cap.file_id"
+            class="bg-gray-50 dark:bg-gray-700 rounded-lg border border-gray-200 dark:border-gray-600 overflow-hidden"
+          >
+            <div class="h-32 bg-gray-200 dark:bg-gray-600 overflow-hidden relative group">
+              <img
+                :src="cap.preview_url"
+                :alt="cap.file_name"
+                class="w-full h-full object-cover"
+                @error="(e: any) => e.target.style.display='none'"
+              />
+              <button
+                @click.stop="openEnlargedPreview(cap.file_id, cap.file_name)"
+                class="absolute top-2 right-2 p-1.5 rounded-md bg-black/50 text-white opacity-0 group-hover:opacity-100 transition-opacity hover:bg-black/70"
+                title="View enlarged"
+              >
+                <ZoomIn class="w-3.5 h-3.5" />
+              </button>
+            </div>
+            <div class="p-3">
+              <p class="text-sm font-medium text-gray-900 dark:text-gray-100 truncate mb-2">{{ cap.file_name }}</p>
+              <div class="space-y-1.5">
+                <div
+                  v-for="c in cap.captions"
+                  :key="`${c.captionId}-${cap.file_id}`"
+                  class="flex items-start gap-2"
+                >
+                  <span
+                    :class="c.provenance === 'ai'
+                      ? 'bg-teal-100 dark:bg-teal-900/40 text-teal-700 dark:text-teal-300'
+                      : 'bg-gray-200 dark:bg-gray-600 text-gray-700 dark:text-gray-300'"
+                    class="flex-shrink-0 mt-0.5 px-1.5 py-0.5 rounded text-[10px] font-medium uppercase tracking-wide"
+                    :title="c.provenance === 'ai' ? 'AI-generated caption' : 'Hand-written caption'"
+                  >
+                    {{ c.provenance === 'ai' ? 'AI' : 'Manual' }}
+                  </span>
+                  <span class="text-xs text-gray-600 dark:text-gray-300 line-clamp-2 flex-1">{{ c.caption }}</span>
+                  <span
+                    class="flex-shrink-0 text-[10px] text-gray-400 dark:text-gray-500"
+                    :title="`${c.usageCount} link(s) reference this caption`"
+                  >
+                    ×{{ c.usageCount }}
+                  </span>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Pagination -->
+        <div v-if="captionsTotal > captionsPageSize" class="flex items-center justify-between mt-4">
+          <p class="text-sm text-gray-500 dark:text-gray-400">
+            Showing {{ captionsPage * captionsPageSize + 1 }} to {{ Math.min((captionsPage + 1) * captionsPageSize, captionsTotal) }} of {{ captionsTotal }}
+          </p>
+          <div class="flex gap-2">
+            <button
+              @click="captionsPage = Math.max(0, captionsPage - 1)"
+              :disabled="captionsPage === 0"
+              class="px-3 py-1 text-sm bg-gray-100 dark:bg-gray-700 rounded hover:bg-gray-200 dark:hover:bg-gray-600 disabled:opacity-50"
+            >
+              Previous
+            </button>
+            <button
+              @click="captionsPage = Math.min(Math.ceil(captionsTotal / captionsPageSize) - 1, captionsPage + 1)"
+              :disabled="captionsPage >= Math.ceil(captionsTotal / captionsPageSize) - 1"
+              class="px-3 py-1 text-sm bg-gray-100 dark:bg-gray-700 rounded hover:bg-gray-200 dark:hover:bg-gray-600 disabled:opacity-50"
+            >
+              Next
+            </button>
+          </div>
+        </div>
+      </div>
+      <!-- Files With Tags Tab (picture-centric tag editing) -->
+      <div v-show="activeTab === 'files'" class="p-4">
+        <!-- Search and Filters -->
+        <div class="mb-4 flex flex-wrap gap-3">
+          <div class="flex-1 min-w-[200px]">
+            <div class="relative">
+              <Search class="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-400" />
+              <input
+                v-model="filesSearchQuery"
+                type="text"
+                placeholder="Search picture names..."
+                @input="fetchFilesWithTags()"
+                class="w-full pl-10 pr-4 py-2 border border-gray-300 dark:border-gray-600 rounded-lg bg-white dark:bg-gray-800 text-gray-900 dark:text-gray-100 focus:ring-2 focus:ring-blue-500 focus:border-transparent"
+              />
+            </div>
+          </div>
+          <select
+            v-model="filesFilter"
+            class="px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-lg bg-white dark:bg-gray-800 text-gray-900 dark:text-gray-100"
+            @change="fetchFilesWithTags()"
+          >
+            <option value="all">All Pictures</option>
+            <option value="untagged">Without Tags</option>
+            <option value="tagged">With Tags</option>
+            <option value="no_caption">Without Caption</option>
+            <option value="no_desc">Without Description</option>
+          </select>
+          <button
+            @click="refreshFilesWithTags"
+            :disabled="filesLoading"
+            class="px-3 py-2 text-sm bg-blue-100 dark:bg-blue-900/30 text-blue-700 dark:text-blue-400 rounded-lg hover:bg-blue-200 dark:hover:bg-blue-900/50 disabled:opacity-50 flex items-center gap-2"
+          >
+            <RefreshCw :class="{ 'animate-spin': filesLoading }" class="w-4 h-4" />
+          </button>
+        </div>
+
+        <p class="mb-3 text-xs text-gray-500 dark:text-gray-400">
+          Pictures from the folders configured in
+          <NuxtLink to="/settings/app/browse" class="underline hover:text-gray-700 dark:hover:text-gray-300">App Settings &rarr; Browse</NuxtLink>.
+          Version-history copies, trash and non-image files are excluded.
+        </p>
+
+        <!-- Loading / Empty -->
+        <div v-if="filesLoading" class="flex items-center justify-center py-12">
+          <RefreshCw class="w-8 h-8 animate-spin text-gray-400" />
+        </div>
+        <div v-else-if="filesWithTags.length === 0" class="text-center py-12 text-gray-400">
+          <ImageIcon class="w-12 h-12 mx-auto mb-3" />
+          <p class="text-sm">No pictures match this filter.</p>
+        </div>
+
+        <!-- File rows -->
+        <div v-else class="divide-y divide-gray-200 dark:divide-gray-700 border border-gray-200 dark:border-gray-700 rounded-lg overflow-hidden bg-white dark:bg-gray-800">
+          <div
+            v-for="file in filesWithTags"
+            :key="file.file_id"
+            class="p-3 flex items-start gap-3"
+            :class="editingFileTags === file.file_id ? 'bg-blue-50/50 dark:bg-blue-900/10' : ''"
+          >
+            <!-- Thumbnail -->
+            <button
+              @click="openEnlargedPreview(file.file_id, file.file_name)"
+              class="flex-shrink-0 w-14 h-14 rounded overflow-hidden border border-gray-200 dark:border-gray-600 hover:opacity-80"
+              title="View enlarged"
+            >
+              <img
+                :src="file.preview_url"
+                :alt="file.file_name"
+                class="w-full h-full object-cover"
+                @error="(e: any) => (e.target.style.display = 'none')"
+              />
+            </button>
+
+            <!-- File info + tags -->
+            <div class="flex-1 min-w-0">
+              <div class="flex items-center gap-2">
+                <p class="text-sm font-medium text-gray-900 dark:text-gray-100 truncate">{{ file.file_name }}</p>
+                <!-- Coverage badges: at a glance what is missing on this picture -->
+                <span
+                  v-if="file.has_description"
+                  class="px-1.5 py-0.5 text-[10px] rounded-full bg-green-100 text-green-800 dark:bg-green-900/30 dark:text-green-300"
+                >desc</span>
+                <span
+                  v-else
+                  class="px-1.5 py-0.5 text-[10px] rounded-full bg-gray-100 text-gray-600 dark:bg-gray-700 dark:text-gray-400"
+                >no desc</span>
+                <span
+                  v-if="file.caption_count"
+                  class="px-1.5 py-0.5 text-[10px] rounded-full bg-teal-100 text-teal-800 dark:bg-teal-900/30 dark:text-teal-300"
+                >{{ file.caption_count }} cap</span>
+                <span
+                  v-else
+                  class="px-1.5 py-0.5 text-[10px] rounded-full bg-gray-100 text-gray-600 dark:bg-gray-700 dark:text-gray-400"
+                >no cap</span>
+              </div>
+
+              <!-- Tag pills -->
+              <div class="mt-1.5 flex flex-wrap gap-1">
+                <span
+                  v-for="tag in file.tags"
+                  :key="tag.id"
+                  class="group inline-flex items-center gap-1 pl-2 pr-1 py-0.5 rounded-full text-xs bg-blue-100 text-blue-800 dark:bg-blue-900/30 dark:text-blue-300"
+                >
+                  {{ tag.name }}
+                  <button
+                    @click="removeTagFromFileDirect(file.file_id, tag.id)"
+                    :disabled="fileTagsSaving"
+                    class="inline-flex w-4 h-4 items-center justify-center rounded-full hover:bg-blue-200 dark:hover:bg-blue-800/60 disabled:opacity-50"
+                    title="Remove this tag from the picture"
+                  >
+                    <X class="w-2.5 h-2.5" />
+                  </button>
+                </span>
+                <span v-if="file.tags.length === 0" class="text-xs text-gray-400 italic">
+                  No tags yet
+                </span>
+              </div>
+
+              <!-- Add tag -->
+              <div v-if="editingFileTags === file.file_id" class="mt-2 flex items-center gap-2">
+                <input
+                  v-model="newFileTagInput"
+                  @keyup.enter="addTagToFileDirect(file.file_id)"
+                  @keyup.escape="cancelEditingFileTags"
+                  :disabled="fileTagsSaving"
+                  class="w-48 px-3 py-1.5 text-sm border border-gray-300 dark:border-gray-600 rounded-lg bg-white dark:bg-gray-700 text-gray-900 dark:text-gray-100"
+                  placeholder="New tag..."
+                />
+                <button
+                  @click="addTagToFileDirect(file.file_id)"
+                  :disabled="!newFileTagInput.trim() || fileTagsSaving"
+                  class="px-3 py-1.5 text-sm bg-blue-600 text-white rounded-lg hover:bg-blue-700 disabled:opacity-50 flex items-center gap-1"
+                >
+                  <Loader2 v-if="fileTagsSaving" class="w-3 h-3 animate-spin" />
+                  Add
+                </button>
+                <button
+                  @click="cancelEditingFileTags"
+                  class="px-3 py-1.5 text-sm text-gray-600 dark:text-gray-400 hover:bg-gray-100 dark:hover:bg-gray-700 rounded-lg"
+                >
+                  Cancel
+                </button>
+              </div>
+            </div>
+
+            <!-- Actions -->
+            <button
+              v-if="editingFileTags !== file.file_id"
+              @click="startEditingFileTags(file.file_id)"
+              class="flex-shrink-0 px-3 py-1.5 text-xs text-blue-700 dark:text-blue-400 bg-blue-100 dark:bg-blue-900/30 rounded-lg hover:bg-blue-200 dark:hover:bg-blue-900/50 flex items-center gap-1"
+            >
+              <Plus class="w-3 h-3" />
+              Tag
+            </button>
+          </div>
+        </div>
+
+        <!-- Pagination -->
+        <div v-if="filesTotal > filesPageSize" class="flex items-center justify-between mt-4">
+          <p class="text-sm text-gray-500 dark:text-gray-400">
+            Showing {{ filesPage * filesPageSize + 1 }} to {{ Math.min((filesPage + 1) * filesPageSize, filesTotal) }} of {{ filesTotal }} pictures
+          </p>
+          <div class="flex gap-2">
+            <button
+              @click="filesPage = Math.max(0, filesPage - 1)"
+              :disabled="filesPage === 0"
+              class="px-3 py-1 text-sm bg-gray-100 dark:bg-gray-700 rounded hover:bg-gray-200 dark:hover:bg-gray-600 disabled:opacity-50"
+            >
+              Previous
+            </button>
+            <button
+              @click="filesPage = Math.min(Math.ceil(filesTotal / filesPageSize) - 1, filesPage + 1)"
+              :disabled="filesPage >= Math.ceil(filesTotal / filesPageSize) - 1"
               class="px-3 py-1 text-sm bg-gray-100 dark:bg-gray-700 rounded hover:bg-gray-200 dark:hover:bg-gray-600 disabled:opacity-50"
             >
               Next

@@ -1,8 +1,8 @@
 // Get all images in a gallery (ordered)
 import { db } from '~/lib/db'
-import { galleryImages, galleryAccess, galleryImageCaptions } from '~/lib/gallery-schema'
+import { galleryImages, galleryAccess, galleryImageCaptions, captions } from '~/lib/gallery-schema'
 import { ocFilecache } from '~/lib/nextcloud-schema'
-import { eq, and, asc } from 'drizzle-orm'
+import { eq, and, asc, or, inArray, isNull } from 'drizzle-orm'
 import { Pool } from 'pg'
 
 export default defineEventHandler(async (event) => {
@@ -54,7 +54,18 @@ export default defineEventHandler(async (event) => {
       galleryId: img.galleryId,
       fileId: img.fileId,
       displayOrder: img.displayOrder,
-      captions: [] as Array<{ captionId: number; galleryImageId: number; caption: string; createdById: number; createdAt: string; updatedAt: string }>,
+      captions: [] as Array<{
+        id: number
+        captionId: number
+        galleryImageId: number | null
+        fileId: number | null
+        caption: string
+        provenance: string
+        scope: 'gallery' | 'file'
+        isMain: boolean
+        createdById: number
+        createdAt: string
+      }>,
       addedById: img.addedById,
       addedAt: img.addedAt.toISOString(),
       fileName: img.fileName,
@@ -62,34 +73,64 @@ export default defineEventHandler(async (event) => {
       description: null as string | null,
     }))
 
-    // Fetch all captions for images in this gallery
+    // Fetch captions for every image in this gallery in ONE query, covering both scopes:
+    //   scope 'gallery' — links scoped to a specific image of this gallery
+    //   scope 'file'    — file-level links for the same file (gallery_image_id IS NULL)
+    //
+    // NOTE: the previous version selected `galleryImageCaptions.caption` and
+    // `.updatedAt`, neither of which exists on the table — it would have thrown. The
+    // caption text lives on the pool (`captions.caption`), joined in below.
     if (result.length > 0) {
+      const galleryImageIds = result.map(img => img.id)
+      const galleryFileIds = result.map(img => img.fileId)
+
       const allCaptions = await db.select({
-        captionId: galleryImageCaptions.captionId,
-        galleryImageId: galleryImageCaptions.galleryImageId,
-        caption: galleryImageCaptions.caption,
+        id: galleryImageCaptions.id,
+        captionId: captions.captionId,
+        linkGalleryImageId: galleryImageCaptions.galleryImageId,
+        fileId: galleryImageCaptions.fileId,
+        caption: captions.caption,
+        provenance: captions.provenance,
         isMain: galleryImageCaptions.isMain,
         createdById: galleryImageCaptions.createdById,
         createdAt: galleryImageCaptions.createdAt,
-        updatedAt: galleryImageCaptions.updatedAt,
       })
         .from(galleryImageCaptions)
-        .innerJoin(galleryImages, eq(galleryImageCaptions.galleryImageId, galleryImages.id))
-        .where(eq(galleryImages.galleryId, galleryId))
-        .orderBy(asc(galleryImageCaptions.captionId))
+        .innerJoin(captions, eq(galleryImageCaptions.captionId, captions.captionId))
+        .where(or(
+          inArray(galleryImageCaptions.galleryImageId, galleryImageIds),
+          and(
+            isNull(galleryImageCaptions.galleryImageId),
+            inArray(galleryImageCaptions.fileId, galleryFileIds)
+          )
+        ))
 
-      // Attach captions to images
+      // Attach: gallery-scoped rows match their own image; file-level rows match any
+      // image of the same file. Gallery rows are ordered first, then is_main.
       for (const img of result) {
         img.captions = allCaptions
-          .filter(c => c.galleryImageId === img.id)
+          .filter(c =>
+            c.linkGalleryImageId === img.id ||
+            (c.linkGalleryImageId === null && c.fileId === img.fileId)
+          )
+          .sort((a, b) => {
+            const aIsFile = a.linkGalleryImageId === null
+            const bIsFile = b.linkGalleryImageId === null
+            if (aIsFile !== bIsFile) return aIsFile ? 1 : -1   // gallery first
+            if (a.isMain !== b.isMain) return a.isMain ? -1 : 1 // main first
+            return a.captionId - b.captionId
+          })
           .map(c => ({
+            id: c.id,
             captionId: c.captionId,
-            galleryImageId: c.galleryImageId,
+            galleryImageId: c.linkGalleryImageId,
+            fileId: c.fileId,
             caption: c.caption,
+            provenance: c.provenance,
+            scope: (c.linkGalleryImageId === null ? 'file' : 'gallery') as 'gallery' | 'file',
             isMain: c.isMain,
             createdById: c.createdById,
             createdAt: c.createdAt.toISOString(),
-            updatedAt: c.updatedAt.toISOString(),
           }))
       }
     }

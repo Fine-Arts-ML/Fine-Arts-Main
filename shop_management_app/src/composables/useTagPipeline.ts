@@ -34,6 +34,7 @@ export function useTagPipeline() {
   const selectedFiles = useState<FileInfo[]>('tagPipeline.selectedFiles', () => [])
   const generatedTags = useState<Map<number, TagInfo[]> | null>('tagPipeline.generatedTags', () => null)
   const generatedDescriptions = useState<Map<number, string> | null>('tagPipeline.generatedDescriptions', () => null)
+  const generatedCaptions = useState<Map<number, string> | null>('tagPipeline.generatedCaptions', () => null)
   const pendingTags = useState<Map<number, string[]> | null>('tagPipeline.pendingTags', () => null)
   const currentStep = useState<string>('tagPipeline.currentStep', () => 'scan-files')
   
@@ -78,6 +79,7 @@ export function useTagPipeline() {
     selectedFiles.value = []
     generatedTags.value = new Map()
     generatedDescriptions.value = new Map()
+    generatedCaptions.value = new Map()
     pendingTags.value = new Map()
     currentStep.value = 'scan-files'
   }
@@ -144,6 +146,16 @@ export function useTagPipeline() {
   }
   
   /**
+   * Set generated caption for a file
+   */
+  function setGeneratedCaption(fileId: number, caption: string) {
+    if (!generatedCaptions.value) {
+      generatedCaptions.value = new Map()
+    }
+    generatedCaptions.value.set(fileId, caption)
+  }
+
+  /**
    * Set pending tags for application
    */
   function setPendingTags(fileId: number, tags: string[]) {
@@ -168,6 +180,13 @@ export function useTagPipeline() {
   }
   
   /**
+   * Get generated caption for a specific file
+   */
+  function getGeneratedCaption(fileId: number): string | undefined {
+    return generatedCaptions.value?.get(fileId)
+  }
+
+  /**
    * Check if tags have been generated for any file
    */
   function hasGeneratedTags(): boolean {
@@ -187,6 +206,7 @@ export function useTagPipeline() {
     selectedFiles,
     generatedTags,
     generatedDescriptions,
+    generatedCaptions,
     pendingTags,
     currentStep,
     steps,
@@ -201,9 +221,11 @@ export function useTagPipeline() {
     setSelectedFiles,
     setGeneratedTags,
     setGeneratedDescription,
+    setGeneratedCaption,
     setPendingTags,
     getGeneratedTags,
     getGeneratedDescription,
+    getGeneratedCaption,
     hasGeneratedTags,
     hasPendingTags,
   }

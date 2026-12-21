@@ -1,10 +1,11 @@
 /**
  * Push Generated Data to Staging API
- * Pushes AI-generated tags and descriptions to staging tables for review before production.
+ * Pushes AI-generated tags, descriptions and captions to staging tables for review
+ * before production.
  * Uses session-based isolation (session_id = userId from nuxt-auth-utils session).
  */
 import { eq, and } from 'drizzle-orm'
-import { breTagsStaging, breTagMapStaging, breDescriptionsStaging } from '~/lib/nextcloud-schema'
+import { breTagsStaging, breTagMapStaging, breDescriptionsStaging, breCaptionsStaging } from '~/lib/nextcloud-schema'
 import { getDb } from '~/lib/db'
 
 export default defineEventHandler(async (event: any) => {
@@ -19,20 +20,23 @@ export default defineEventHandler(async (event: any) => {
 
   // Read request body
   const body = await readBody(event)
-  const { tags, descriptions }: {
+  const { tags, descriptions, captions }: {
     tags?: Record<string, string[]>  // { "fileId": ["tag1", "tag2"] }
     descriptions?: Record<string, string>  // { "fileId": "description text" }
+    captions?: Record<string, string>  // { "fileId": "caption text" }
   } = body || {}
 
-  if (!tags && !descriptions) {
-    throw createError({ statusCode: 400, statusMessage: 'No data to stage. Provide tags or descriptions.' })
+  if (!tags && !descriptions && !captions) {
+    throw createError({ statusCode: 400, statusMessage: 'No data to stage. Provide tags, descriptions or captions.' })
   }
 
   const results = {
     tagsStaged: 0,
     descriptionsStaged: 0,
+    captionsStaged: 0,
     tagErrors: [] as string[],
-    descriptionErrors: [] as string[]
+    descriptionErrors: [] as string[],
+    captionErrors: [] as string[]
   }
 
   // Process tags
@@ -112,8 +116,36 @@ export default defineEventHandler(async (event: any) => {
     }
   }
 
+  // Process captions (mirrors the descriptions branch: delete-then-insert per file)
+  if (captions && Object.keys(captions).length > 0) {
+    for (const [fileId, caption] of Object.entries(captions)) {
+      try {
+        if (!caption || !String(caption).trim()) continue
+
+        // Remove any existing staged caption for this file
+        await db.delete(breCaptionsStaging)
+          .where(and(
+            eq(breCaptionsStaging.sessionId, sessionId),
+            eq(breCaptionsStaging.fileId, fileId)
+          ))
+
+        // Insert new caption
+        await db.insert(breCaptionsStaging).values({
+          sessionId,
+          fileId,
+          caption: String(caption).trim()
+        })
+        results.captionsStaged += 1
+      } catch (error: any) {
+        results.captionErrors.push(`File ${fileId}: ${error.message}`)
+      }
+    }
+  }
+
   return {
-    success: results.tagErrors.length === 0 && results.descriptionErrors.length === 0,
+    success: results.tagErrors.length === 0
+      && results.descriptionErrors.length === 0
+      && results.captionErrors.length === 0,
     ...results
   }
 })

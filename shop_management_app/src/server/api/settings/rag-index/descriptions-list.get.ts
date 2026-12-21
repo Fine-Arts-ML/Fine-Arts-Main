@@ -54,13 +54,31 @@ export default defineEventHandler(async (event) => {
       paramIndex++
     }
 
+    // NOTE: `filter` was previously read but never applied, so the "No Description"
+    // option silently did nothing. It also could never have worked with the original
+    // query, which anchors on bre_descriptions and therefore only ever returns files
+    // that HAVE a description. The base set is now oc_filecache, with description
+    // presence expressed as EXISTS / NOT EXISTS.
+    if (filter === 'has') {
+      whereConditions.push(`EXISTS (SELECT 1 FROM bre_descriptions d3 WHERE d3.file_id = fc.fileid::text)`)
+    } else if (filter === 'none') {
+      whereConditions.push(`NOT EXISTS (SELECT 1 FROM bre_descriptions d4 WHERE d4.file_id = fc.fileid::text)`)
+    }
+
+    // Pictures only: excludes folders, documents, dotfiles, and Nextcloud's
+    // version-history / trash copies (which would otherwise appear as phantom files).
+    whereConditions.push(`fc.name NOT LIKE '.%'`)
+    whereConditions.push(`fc.path NOT LIKE 'files_versions/%'`)
+    whereConditions.push(`fc.path NOT LIKE 'files_trashbin/%'`)
+    whereConditions.push(`fc.mimetype IN (SELECT id FROM oc_mimetypes WHERE mimetype LIKE 'image/%')`)
+
     const whereClause = whereConditions.length > 0 ? 'WHERE ' + whereConditions.join(' AND ') : ''
 
-    // Get total count of distinct files with descriptions (no tag mapping JOIN)
+    // Total count of distinct files matching the filter.
+    // Anchored on oc_filecache so filter='none' can return files WITHOUT descriptions.
     const countQuery = `
-      SELECT COUNT(DISTINCT d.file_id)::int AS count
-      FROM bre_descriptions d
-      JOIN oc_filecache fc ON d.file_id = fc.fileid::text
+      SELECT COUNT(DISTINCT fc.fileid)::int AS count
+      FROM oc_filecache fc
       ${whereClause}
     `
     const countResult = await pool.query(countQuery, params)
@@ -68,9 +86,12 @@ export default defineEventHandler(async (event) => {
 
     // Get paginated files with their descriptions aggregated into an array
     // GROUP BY groups all descriptions for the same file into one row
+    // LEFT JOIN from oc_filecache so files WITHOUT descriptions can be returned
+    // (filter='none'). json_agg + FILTER yields an empty array for those rows
+    // instead of dropping them.
     const descQuery = `
       SELECT
-        d.file_id,
+        fc.fileid::text AS file_id,
         fc.name AS file_name,
         json_agg(
           json_build_object(
@@ -80,12 +101,12 @@ export default defineEventHandler(async (event) => {
             'createdAt', TO_CHAR(d.created_at, 'YYYY-MM-DD"T"HH24:MI:SS')
           )
           ORDER BY d.pinned DESC, d.created_at DESC
-        ) AS descriptions
-      FROM bre_descriptions d
-      JOIN oc_filecache fc ON d.file_id = fc.fileid::text
+        ) FILTER (WHERE d.id IS NOT NULL) AS descriptions
+      FROM oc_filecache fc
+      LEFT JOIN bre_descriptions d ON d.file_id = fc.fileid::text
       ${whereClause}
-      GROUP BY d.file_id, fc.name
-      ORDER BY MAX(d.created_at) DESC
+      GROUP BY fc.fileid, fc.name
+      ORDER BY MAX(d.created_at) DESC NULLS LAST, fc.name
       LIMIT $${paramIndex} OFFSET $${paramIndex + 1}
     `
     const descResult = await pool.query(descQuery, [...params, limit, offset])

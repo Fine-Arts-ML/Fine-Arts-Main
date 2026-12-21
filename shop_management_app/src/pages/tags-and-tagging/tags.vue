@@ -12,8 +12,10 @@ const {
   selectedFiles,
   generatedTags,
   generatedDescriptions,
+  generatedCaptions,
   setGeneratedTags,
   setGeneratedDescription,
+  setGeneratedCaption,
   removeFileId,
   clearSelection,
 } = useTagPipeline()
@@ -36,8 +38,9 @@ interface FileInfo {
   preview_url?: string
 }
 
-// Generation modes: 'tags' | 'descriptions' | 'both'
-type GenerationMode = 'tags' | 'descriptions' | 'both'
+// Generation modes. 'both' keeps its historical meaning (tags + descriptions);
+// 'all' means tags + descriptions + captions.
+type GenerationMode = 'tags' | 'descriptions' | 'captions' | 'both' | 'all'
 
 // State
 const scanResults = ref<FileInfo[]>([])
@@ -77,19 +80,23 @@ function isFileExpanded(fileId: string): boolean {
 // Image preview
 const { open: openPreview, close: closePreview, navigate: navigatePreview, state: previewState } = useImagePreview()
 
-// Track which specific pill is generating for each file: 'tags' | 'description' | null
-const generatingPill = ref<Record<string, 'tags' | 'description' | null>>({})
+// Track which specific pill is generating for each file
+const generatingPill = ref<Record<string, 'tags' | 'description' | 'caption' | null>>({})
 
 // ========== Staging State ==========
-// Staging state: track which files have tags/descriptions staged for database persistence
+// Staging state: track which files have tags/descriptions/captions staged for persistence
 const stagedTags = ref<Set<string>>(new Set())
 const stagedDescriptions = ref<Set<string>>(new Set())
+const stagedCaptions = ref<Set<string>>(new Set())
 const isStaging = ref(false)
 
 // Computed staging counts
 const stagedTagsCount = computed(() => stagedTags.value.size)
 const stagedDescriptionsCount = computed(() => stagedDescriptions.value.size)
-const hasStagedItems = computed(() => stagedTags.value.size > 0 || stagedDescriptions.value.size > 0)
+const stagedCaptionsCount = computed(() => stagedCaptions.value.size)
+const hasStagedItems = computed(() =>
+  stagedTags.value.size > 0 || stagedDescriptions.value.size > 0 || stagedCaptions.value.size > 0
+)
 
 // Helper to check if a file is currently being generated
 function isFileGenerating(fileId: string): boolean {
@@ -97,7 +104,7 @@ function isFileGenerating(fileId: string): boolean {
 }
 
 // Helper to check which pill is generating
-function isPillGenerating(fileId: string, pillType: 'tags' | 'description'): boolean {
+function isPillGenerating(fileId: string, pillType: 'tags' | 'description' | 'caption'): boolean {
   return generatingPill.value[fileId] === pillType
 }
 
@@ -116,6 +123,12 @@ function fileHasTags(fileId: string | number): boolean {
 function fileHasDesc(fileId: string | number): boolean {
   const id = Number(fileId)
   return !!generatedDescriptions.value?.get(id)
+}
+
+// Helper to check if a file has a generated caption
+function fileHasCaption(fileId: string | number): boolean {
+  const id = Number(fileId)
+  return !!generatedCaptions.value?.get(id)
 }
 
 // Get 64x64 preview URL for a file
@@ -148,9 +161,13 @@ function removeFileFromSelection(fileId: string): void {
   if (generatedDescriptions.value?.has(numId)) {
     generatedDescriptions.value.delete(numId)
   }
+  if (generatedCaptions.value?.has(numId)) {
+    generatedCaptions.value.delete(numId)
+  }
   // Clean up staging state
   stagedTags.value.delete(fileId)
   stagedDescriptions.value.delete(fileId)
+  stagedCaptions.value.delete(fileId)
   // Clean up UI state
   expandedFiles.value.delete(fileId)
   const genKey = fileId as unknown as keyof typeof generatingFiles
@@ -165,8 +182,10 @@ function clearAllFiles(): void {
   clearSelection()
   generatedTags.value = new Map()
   generatedDescriptions.value = new Map()
+  generatedCaptions.value = new Map()
   stagedTags.value.clear()
   stagedDescriptions.value.clear()
+  stagedCaptions.value.clear()
   expandedFiles.value.clear()
   Object.keys(generatingFiles).forEach(key => delete generatingFiles[key])
   Object.keys(generatingPill.value).forEach(key => generatingPill.value[key] = null)
@@ -186,6 +205,10 @@ function isTagStaged(fileId: string): boolean {
 
 function isDescriptionStaged(fileId: string): boolean {
   return stagedDescriptions.value.has(fileId)
+}
+
+function isCaptionStaged(fileId: string): boolean {
+  return stagedCaptions.value.has(fileId)
 }
 
 // Build tags object for API: { "fileId": ["tag1", "tag2"] }
@@ -216,11 +239,29 @@ function buildDescriptionsObject(): Record<string, string> {
   return descObj
 }
 
-async function stageTagsToDb(tagsObj: Record<string, string[]>, descObj: Record<string, string>): Promise<boolean> {
+// Build captions object for API: { "fileId": "caption text" }
+function buildCaptionsObject(): Record<string, string> {
+  const capObj: Record<string, string> = {}
+  for (const file of selectedFilesList.value) {
+    const fileId = file.file_id
+    const fileIdNum = Number(fileId)
+    const cap = generatedCaptions.value?.get(fileIdNum)
+    if (cap) {
+      capObj[fileId] = cap
+    }
+  }
+  return capObj
+}
+
+async function stageTagsToDb(
+  tagsObj: Record<string, string[]>,
+  descObj: Record<string, string>,
+  capObj: Record<string, string> = {}
+): Promise<boolean> {
   try {
     await $fetch('/api/settings/rag-index/staging/push', {
       method: 'POST',
-      body: { tags: tagsObj, descriptions: descObj },
+      body: { tags: tagsObj, descriptions: descObj, captions: capObj },
     })
     return true
   } catch (error: any) {
@@ -229,10 +270,13 @@ async function stageTagsToDb(tagsObj: Record<string, string[]>, descObj: Record<
   }
 }
 
+// Stage the current selection in one call (the endpoint upserts all three types)
+async function stageCurrentSelection(): Promise<boolean> {
+  return stageTagsToDb(buildTagsObject(), buildDescriptionsObject(), buildCaptionsObject())
+}
+
 async function stageTags(fileId: string): Promise<void> {
-  const tagsObj = buildTagsObject()
-  const descObj = buildDescriptionsObject()
-  const success = await stageTagsToDb(tagsObj, descObj)
+  const success = await stageCurrentSelection()
   if (success) {
     stagedTags.value.add(fileId)
     console.log('[STAGE] Staged tags for file:', fileId)
@@ -240,12 +284,18 @@ async function stageTags(fileId: string): Promise<void> {
 }
 
 async function stageDescription(fileId: string): Promise<void> {
-  const tagsObj = buildTagsObject()
-  const descObj = buildDescriptionsObject()
-  const success = await stageTagsToDb(tagsObj, descObj)
+  const success = await stageCurrentSelection()
   if (success) {
     stagedDescriptions.value.add(fileId)
     console.log('[STAGE] Staged description for file:', fileId)
+  }
+}
+
+async function stageCaption(fileId: string): Promise<void> {
+  const success = await stageCurrentSelection()
+  if (success) {
+    stagedCaptions.value.add(fileId)
+    console.log('[STAGE] Staged caption for file:', fileId)
   }
 }
 
@@ -257,14 +307,16 @@ function unstageDescription(fileId: string): void {
   stagedDescriptions.value.delete(fileId)
 }
 
+function unstageCaption(fileId: string): void {
+  stagedCaptions.value.delete(fileId)
+}
+
 // Bulk staging functions
 async function stageAllTags(): Promise<void> {
   if (isStaging.value) return
   isStaging.value = true
   try {
-    const tagsObj = buildTagsObject()
-    const descObj = buildDescriptionsObject()
-    const success = await stageTagsToDb(tagsObj, descObj)
+    const success = await stageCurrentSelection()
     if (success) {
       for (const file of selectedFilesList.value) {
         if (fileHasTags(file.file_id)) {
@@ -282,9 +334,7 @@ async function stageAllDescriptions(): Promise<void> {
   if (isStaging.value) return
   isStaging.value = true
   try {
-    const tagsObj = buildTagsObject()
-    const descObj = buildDescriptionsObject()
-    const success = await stageTagsToDb(tagsObj, descObj)
+    const success = await stageCurrentSelection()
     if (success) {
       for (const file of selectedFilesList.value) {
         if (fileHasDesc(file.file_id)) {
@@ -298,13 +348,29 @@ async function stageAllDescriptions(): Promise<void> {
   }
 }
 
+async function stageAllCaptions(): Promise<void> {
+  if (isStaging.value) return
+  isStaging.value = true
+  try {
+    const success = await stageCurrentSelection()
+    if (success) {
+      for (const file of selectedFilesList.value) {
+        if (fileHasCaption(file.file_id)) {
+          stagedCaptions.value.add(file.file_id)
+        }
+      }
+      console.log('[STAGE] Staged all captions:', stagedCaptions.value.size, 'files')
+    }
+  } finally {
+    isStaging.value = false
+  }
+}
+
 async function stageAll(): Promise<void> {
   if (isStaging.value) return
   isStaging.value = true
   try {
-    const tagsObj = buildTagsObject()
-    const descObj = buildDescriptionsObject()
-    const success = await stageTagsToDb(tagsObj, descObj)
+    const success = await stageCurrentSelection()
     if (success) {
       for (const file of selectedFilesList.value) {
         if (fileHasTags(file.file_id)) {
@@ -313,8 +379,11 @@ async function stageAll(): Promise<void> {
         if (fileHasDesc(file.file_id)) {
           stagedDescriptions.value.add(file.file_id)
         }
+        if (fileHasCaption(file.file_id)) {
+          stagedCaptions.value.add(file.file_id)
+        }
       }
-      console.log('[STAGE] Staged all:', stagedTags.value.size, 'tags,', stagedDescriptions.value.size, 'descriptions')
+      console.log('[STAGE] Staged all:', stagedTags.value.size, 'tags,', stagedDescriptions.value.size, 'descriptions,', stagedCaptions.value.size, 'captions')
     }
   } finally {
     isStaging.value = false
@@ -382,7 +451,8 @@ const hasGeneratedForActiveFile = computed(() => {
   const fileId = Number(activeFile.value.file_id)
   const hasTags = (generatedTags.value?.get(fileId)?.length ?? 0) > 0
   const hasDesc = generatedDescriptions.value?.get(fileId)
-  return hasTags || hasDesc
+  const hasCap = generatedCaptions.value?.get(fileId)
+  return hasTags || hasDesc || hasCap
 })
 
 const progressPercentage = computed(() => {
@@ -400,12 +470,20 @@ const hasMoreFiles = computed(() => {
   return visibleCount.value < selectedFilesList.value.length
 })
 
-// Check if a specific file has generated tags or description
+// Check if a specific file has generated tags, description or caption
 function hasGeneratedForFile(fileId: string | number): boolean {
   const id = Number(fileId)
   const hasTags = (generatedTags.value?.get(id)?.length ?? 0) > 0
   const hasDesc = generatedDescriptions.value?.get(id)
-  return hasTags || hasDesc
+  const hasCap = generatedCaptions.value?.get(id)
+  return hasTags || hasDesc || hasCap
+}
+
+// True only when ALL THREE (tags, description, caption) have been generated.
+// Used to pick the "fully generated" (green) UI state; anything less is
+// "partially generated" (yellow) and offers a re-generate.
+function hasGeneratedAll(fileId: string | number): boolean {
+  return fileHasTags(fileId) && fileHasDesc(fileId) && fileHasCaption(fileId)
 }
 
 // Methods
@@ -473,14 +551,42 @@ async function generateDescriptionForFile(fileId: string) {
   }
 }
 
+async function generateCaptionForFile(fileId: string) {
+  generatingPill.value[fileId] = 'caption'
+  try {
+    const result = await $fetch('/api/settings/rag-index/generate-captions', {
+      method: 'POST',
+      body: {
+        file_ids: [fileId]
+      }
+    })
+
+    if (result?.results) {
+      for (const [fid, data] of Object.entries(result.results)) {
+        const capData = data as { caption: string; success: boolean }
+        if (capData.success && capData.caption) {
+          setGeneratedCaption(Number(fid), capData.caption)
+        }
+      }
+    }
+  } catch (error: any) {
+    console.error('Failed to generate caption:', error)
+    throw error
+  } finally {
+    generatingPill.value[fileId] = null
+    splitButtons.value[fileId] = false
+  }
+}
+
 async function generateForFile(fileId: string) {
   if (generatingFiles[fileId]) return
-  
+
   generatingFiles[fileId] = true
-  
+
   try {
     await generateTagsForFile(fileId)
     await generateDescriptionForFile(fileId)
+    await generateCaptionForFile(fileId)
   } catch (error: any) {
     console.error(`Failed to process file ${fileId}:`, error)
   } finally {
@@ -490,16 +596,19 @@ async function generateForFile(fileId: string) {
 
 async function generateForActiveFile(mode: GenerationMode) {
   if (!activeFile.value || isGenerating.value) return
-  
+
   isGenerating.value = true
   generationProgress.value = { current: 1, total: 1 }
-  
+
   try {
-    if (mode === 'tags' || mode === 'both') {
+    if (mode === 'tags' || mode === 'both' || mode === 'all') {
       await generateTagsForFile(activeFile.value.file_id)
     }
-    if (mode === 'descriptions' || mode === 'both') {
+    if (mode === 'descriptions' || mode === 'both' || mode === 'all') {
       await generateDescriptionForFile(activeFile.value.file_id)
+    }
+    if (mode === 'captions' || mode === 'all') {
+      await generateCaptionForFile(activeFile.value.file_id)
     }
   } catch (error: any) {
     console.error('Generation failed:', error)
@@ -530,11 +639,14 @@ async function generateForAllFiles(mode: GenerationMode) {
       const fileId = fileIds[i]
       
       try {
-        if (mode === 'tags' || mode === 'both') {
+        if (mode === 'tags' || mode === 'both' || mode === 'all') {
           await generateTagsForFile(fileId)
         }
-        if (mode === 'descriptions' || mode === 'both') {
+        if (mode === 'descriptions' || mode === 'both' || mode === 'all') {
           await generateDescriptionForFile(fileId)
+        }
+        if (mode === 'captions' || mode === 'all') {
+          await generateCaptionForFile(fileId)
         }
       } catch (error: any) {
         console.error(`Failed to process file ${fileId}:`, error)
@@ -706,16 +818,16 @@ watch(selectedFilesList, () => {
           
           <!-- Hover menu - fades in on hover, REPLACES the button in the same space -->
           <div class="hover-menu absolute inset-0 flex items-center gap-2 opacity-0 invisible group-hover:opacity-100 group-hover:visible transition-all duration-200 z-10">
-            <!-- Generate All (Tags + Descriptions) -->
+            <!-- Generate All (Tags + Descriptions + Captions) -->
             <button
-              @click="generateForAllFiles('both')"
+              @click="generateForAllFiles('all')"
               :disabled="isGenerating || !hasSelectedFiles"
               class="flex-1 px-4 py-2.5 rounded-lg font-medium text-sm transition-all flex items-center justify-center gap-1.5 bg-gradient-to-r from-purple-500 to-blue-500 text-white hover:from-purple-600 hover:to-blue-600 disabled:opacity-50 disabled:cursor-not-allowed shadow-md"
             >
               <Sparkles class="w-4 h-4" />
               Generate All
             </button>
-            
+
             <!-- Generate Tags Only -->
             <button
               @click="generateForAllFiles('tags')"
@@ -725,7 +837,7 @@ watch(selectedFilesList, () => {
               <Sparkles class="w-4 h-4" />
               Tags Only
             </button>
-            
+
             <!-- Generate Descriptions Only -->
             <button
               @click="generateForAllFiles('descriptions')"
@@ -734,6 +846,16 @@ watch(selectedFilesList, () => {
             >
               <Sparkles class="w-4 h-4" />
               Desc Only
+            </button>
+
+            <!-- Generate Captions Only -->
+            <button
+              @click="generateForAllFiles('captions')"
+              :disabled="isGenerating || !hasSelectedFiles"
+              class="flex-1 px-4 py-2.5 rounded-lg font-medium text-sm transition-all flex items-center justify-center gap-1.5 bg-teal-500 text-white hover:bg-teal-600 disabled:opacity-50 disabled:cursor-not-allowed shadow-md"
+            >
+              <Sparkles class="w-4 h-4" />
+              Captions Only
             </button>
           </div>
         </div>
@@ -787,14 +909,28 @@ watch(selectedFilesList, () => {
           <span class="text-red-500">⊙</span>
           <h3 class="font-medium text-gray-900 dark:text-gray-100">Files Without Tags ({{ selectedFilesList.length }})</h3>
         </div>
-           <button
+        <div class="flex items-center gap-2">
+          <!-- Staged counters (only shown once something has been staged) -->
+          <div v-if="hasStagedItems" class="flex items-center gap-1.5 mr-1">
+            <span v-if="stagedTagsCount" class="px-2 py-0.5 bg-amber-100 dark:bg-amber-900/50 text-amber-700 dark:text-amber-300 text-xs rounded-full">
+              {{ stagedTagsCount }} tags staged
+            </span>
+            <span v-if="stagedDescriptionsCount" class="px-2 py-0.5 bg-amber-100 dark:bg-amber-900/50 text-amber-700 dark:text-amber-300 text-xs rounded-full">
+              {{ stagedDescriptionsCount }} desc staged
+            </span>
+            <span v-if="stagedCaptionsCount" class="px-2 py-0.5 bg-teal-100 dark:bg-teal-900/50 text-teal-700 dark:text-teal-300 text-xs rounded-full">
+              {{ stagedCaptionsCount }} caption{{ stagedCaptionsCount === 1 ? '' : 's' }} staged
+            </span>
+          </div>
+          <button
             v-if="hasSelectedFiles"
             @click="clearAllFiles"
             class="ml-2 px-2 py-0.5 bg-red-500/10 text-red-600 dark:text-red-400 text-xs font-medium rounded-full hover:bg-red-500/20 flex items-center gap-1"
             title="Clear all files from selection">
-          <X class="w-3 h-3" />
+            <X class="w-3 h-3" />
             Clear All
           </button>
+        </div>
       </div>
       <!-- Bulk Staging Row -->
       <div v-if="hasSelectedFiles" class="px-4 py-3 dark:border-gray-700 border-b border-gray-200 dark:border-gray-700">
@@ -816,6 +952,15 @@ watch(selectedFilesList, () => {
             <Loader2 v-if="isStaging" class="w-3 h-3 animate-spin" />
             <Sparkles v-else class="w-3 h-3" />
             Stage All Descriptions
+          </button>
+          <button
+            @click="stageAllCaptions"
+            :disabled="!hasSelectedFiles || isStaging"
+            class="px-3 py-1.5 bg-amber-500 text-white text-xs font-medium rounded-full hover:bg-amber-600 disabled:opacity-50 disabled:cursor-not-allowed flex items-center gap-1"
+          >
+            <Loader2 v-if="isStaging" class="w-3 h-3 animate-spin" />
+            <Sparkles v-else class="w-3 h-3" />
+            Stage All Captions
           </button>
           <button
             @click="stageAll"
@@ -883,8 +1028,8 @@ watch(selectedFilesList, () => {
             <!-- Action Buttons Area: Two-row layout (hidden during any generation for this file) -->
             <div v-if="!isFileGenerating(file.file_id) && !isAnyPillGenerating(file.file_id)" class="ml-4 flex flex-col items-end gap-1.5">
               
-              <!-- Row 1: Staging Pills Only (shown when content has been generated) -->
-              <div v-if="fileHasTags(file.file_id) || fileHasDesc(file.file_id)" class="flex items-center gap-2 flex-wrap justify-end">
+              <!-- Row 1: Staging Pills Only (shown when any content has been generated) -->
+              <div v-if="fileHasTags(file.file_id) || fileHasDesc(file.file_id) || fileHasCaption(file.file_id)" class="flex items-center gap-2 flex-wrap justify-end">
                 <!-- Staged Tags Indicator -->
                 <div v-if="isTagStaged(file.file_id)" class="px-2 py-1 bg-amber-100 dark:bg-amber-900/50 text-amber-700 dark:text-amber-300 text-xs rounded-full flex items-center gap-1">
                   <span>✓ Staged</span>
@@ -920,11 +1065,29 @@ watch(selectedFilesList, () => {
                   <Sparkles class="w-3 h-3" />
                   Stage Description
                 </button>
+
+                <!-- Staged Caption Indicator -->
+                <div v-if="isCaptionStaged(file.file_id)" class="px-2 py-1 bg-teal-100 dark:bg-teal-900/50 text-teal-700 dark:text-teal-300 text-xs rounded-full flex items-center gap-1">
+                  <span>✓ Caption Staged</span>
+                  <button @click.stop="unstageCaption(file.file_id)" class="ml-0.5 hover:text-teal-900 dark:hover:text-teal-100">
+                    <X class="w-3 h-3" />
+                  </button>
+                </div>
+
+                <!-- Stage Caption Pill (shown when caption exists but not staged) -->
+                <button
+                  v-if="!isCaptionStaged(file.file_id) && fileHasCaption(file.file_id)"
+                  @click="stageCaption(file.file_id)"
+                  class="px-3 py-1.5 bg-amber-500 text-white text-xs font-medium rounded-full hover:bg-amber-600 flex items-center gap-1"
+                >
+                  <Sparkles class="w-3 h-3" />
+                  Stage Caption
+                </button>
               </div>
               
               <!-- Row 2: Main Action Button (collapsed) or Split Generate Pills (expanded) -->
               <!-- State 1: Nothing generated yet - Purple "Generate Classifications" -->
-              <template v-if="!fileHasTags(file.file_id) && !fileHasDesc(file.file_id)">
+              <template v-if="!fileHasTags(file.file_id) && !fileHasDesc(file.file_id) && !fileHasCaption(file.file_id)">
                 <!-- Collapsed state: Single purple button -->
                 <button
                   v-if="!splitButtons[file.file_id]"
@@ -975,12 +1138,32 @@ watch(selectedFilesList, () => {
                       <Sparkles class="w-3 h-3" />
                       Generate Description
                     </button>
+                    <!-- Generate Caption pill with animation when generating -->
+                    <button
+                      v-if="isPillGenerating(file.file_id, 'caption')"
+                      disabled
+                      class="px-3 py-1.5 bg-teal-500 text-white text-xs font-medium rounded-full flex items-center gap-1.5 animate-shimmer"
+                    >
+                      <Loader2 class="w-3 h-3 animate-spin" />
+                      Generating...
+                    </button>
+                    <button
+                      v-else
+                      @click="generateCaptionForFile(file.file_id)"
+                      :disabled="!hasSelectedFiles"
+                      class="px-3 py-1.5 bg-teal-500 text-white text-xs font-medium rounded-full hover:bg-teal-600 disabled:opacity-50 disabled:cursor-not-allowed flex items-center gap-1.5"
+                    >
+                      <Sparkles class="w-3 h-3" />
+                      Generate Caption
+                    </button>
                   </div>
                 </template>
               </template>
               
-              <!-- State 2: Only tags OR only description generated - Yellow "Re-Generate Classification" -->
-              <template v-else-if="(fileHasTags(file.file_id) && !fileHasDesc(file.file_id)) || (!fileHasTags(file.file_id) && fileHasDesc(file.file_id))">
+              <!-- State 2: PARTIALLY generated (not all three) - Yellow "Re-Generate Classification".
+                   Covers any combination that includes only some of tags / descriptions / captions,
+                   e.g. caption-only or tags+caption. -->
+              <template v-else-if="!hasGeneratedAll(file.file_id)">
                 <!-- Collapsed state: Single yellow button -->
                 <button
                   v-if="!splitButtons[file.file_id]"
@@ -1031,11 +1214,29 @@ watch(selectedFilesList, () => {
                       <Sparkles class="w-3 h-3" />
                       Generate Description
                     </button>
+                    <!-- Generate Caption pill with animation when generating -->
+                    <button
+                      v-if="isPillGenerating(file.file_id, 'caption')"
+                      disabled
+                      class="px-3 py-1.5 bg-teal-500 text-white text-xs font-medium rounded-full flex items-center gap-1.5 animate-shimmer"
+                    >
+                      <Loader2 class="w-3 h-3 animate-spin" />
+                      Generating...
+                    </button>
+                    <button
+                      v-else
+                      @click="generateCaptionForFile(file.file_id)"
+                      :disabled="!hasSelectedFiles"
+                      class="px-3 py-1.5 bg-teal-500 text-white text-xs font-medium rounded-full hover:bg-teal-600 disabled:opacity-50 disabled:cursor-not-allowed flex items-center gap-1.5"
+                    >
+                      <Sparkles class="w-3 h-3" />
+                      Generate Caption
+                    </button>
                   </div>
                 </template>
               </template>
-              
-              <!-- State 3: Both tags AND description generated - Green "Re-Generate Classification" -->
+
+              <!-- State 3: ALL THREE generated (tags + description + caption) - Green "Re-Generate Classification" -->
               <template v-else>
                 <!-- Collapsed state: Single green button -->
                 <button
@@ -1087,6 +1288,24 @@ watch(selectedFilesList, () => {
                       <Sparkles class="w-3 h-3" />
                       Generate Description
                     </button>
+                    <!-- Generate Caption pill with animation when generating -->
+                    <button
+                      v-if="isPillGenerating(file.file_id, 'caption')"
+                      disabled
+                      class="px-3 py-1.5 bg-teal-500 text-white text-xs font-medium rounded-full flex items-center gap-1.5 animate-shimmer"
+                    >
+                      <Loader2 class="w-3 h-3 animate-spin" />
+                      Generating...
+                    </button>
+                    <button
+                      v-else
+                      @click="generateCaptionForFile(file.file_id)"
+                      :disabled="!hasSelectedFiles"
+                      class="px-3 py-1.5 bg-teal-500 text-white text-xs font-medium rounded-full hover:bg-teal-600 disabled:opacity-50 disabled:cursor-not-allowed flex items-center gap-1.5"
+                    >
+                      <Sparkles class="w-3 h-3" />
+                      Generate Caption
+                    </button>
                   </div>
                 </template>
               </template>
@@ -1133,6 +1352,16 @@ watch(selectedFilesList, () => {
                 {{ generatedDescriptions.get(Number(file.file_id)) }}
               </div>
               <p v-else class="text-xs text-gray-500 italic">No description generated yet</p>
+            </div>
+
+            <!-- Generated Caption (internal default title) -->
+            <div>
+              <label class="block text-xs font-medium text-gray-600 dark:text-gray-400 mb-1.5">Caption:</label>
+              <div v-if="generatedCaptions?.get(Number(file.file_id))" class="p-2 bg-teal-50 dark:bg-teal-900/20 rounded text-xs text-gray-800 dark:text-gray-200 font-medium">
+                {{ generatedCaptions.get(Number(file.file_id)) }}
+                <span class="ml-1.5 px-1.5 py-0.5 bg-teal-100 dark:bg-teal-900/50 text-teal-700 dark:text-teal-300 rounded text-[10px] font-normal">AI</span>
+              </div>
+              <p v-else class="text-xs text-gray-500 italic">No caption generated yet</p>
             </div>
             
             <!-- Original Tags (if any) -->

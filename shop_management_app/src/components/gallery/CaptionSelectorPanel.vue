@@ -224,8 +224,22 @@ function addNewCaption() {
 // Save selections
 async function saveSelections() {
   isSaving.value = true
-  
+
   try {
+    // Detect a deliberate clear-all: the user had captions when the panel opened but
+    // has now deselected every one. The bulk endpoint requires explicit confirmation
+    // for empty payloads so a failed seed-load can never silently wipe captions.
+    const hadCaptionsOnLoad = props.currentCaptions?.length > 0
+    const isEmptySelection = selectedAssignments.value.length === 0
+    const confirmClear = hadCaptionsOnLoad && isEmptySelection
+
+    if (confirmClear) {
+      const ok = window.confirm('Remove all captions from this image?')
+      if (!ok) {
+        isSaving.value = false
+        return
+      }
+    }
     // Filter out temporary captions (newly added with negative IDs)
     const existingCaptions = selectedAssignments.value.filter(a => a.captionId > 0)
     const newCaptions = selectedAssignments.value.filter(a => a.captionId < 0)
@@ -267,10 +281,10 @@ async function saveSelections() {
       }
     }
     
-    // Bulk update
+    // Bulk update (diff-based on the server: omitted links are removed, the rest preserved)
     const result = await $fetch(`/api/galleries/${props.galleryId}/images/${props.imageId}/captions/bulk`, {
       method: 'PUT',
-      body: { captionAssignments },
+      body: { captionAssignments, confirmClear },
     })
     
     emit('update:captions', result)

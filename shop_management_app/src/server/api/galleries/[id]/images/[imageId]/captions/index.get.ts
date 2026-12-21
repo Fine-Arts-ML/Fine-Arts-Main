@@ -3,7 +3,7 @@
 
 import { db } from '~/lib/db'
 import { galleryImageCaptions, galleryImages, galleries, galleryAccess, captions } from '~/lib/gallery-schema'
-import { eq, and, asc } from 'drizzle-orm'
+import { eq, and, asc, or, isNull, sql } from 'drizzle-orm'
 
 export default defineEventHandler(async (event) => {
   try {
@@ -47,27 +47,53 @@ export default defineEventHandler(async (event) => {
       throw createError({ statusCode: 404, statusMessage: 'Image not found in this gallery' })
     }
 
-    // Get all captions for this image by joining with the global caption pool
+    // Dual-scope caption resolution for this gallery image:
+    //   scope 'gallery' — links whose gallery_image_id = this image
+    //   scope 'file'    — file-level links for the same file (gallery_image_id IS NULL)
+    // Gallery-scoped rows rank first, then is_main, then caption_id, so index 0 is the
+    // caption the UI should display (existing behaviour is preserved for existing rows).
     const imageCaptions = await db.select({
+      id: galleryImageCaptions.id,
       captionId: captions.captionId,
       galleryImageId: galleryImageCaptions.galleryImageId,
+      fileId: galleryImageCaptions.fileId,
       caption: captions.caption,
+      provenance: captions.provenance,
       createdById: galleryImageCaptions.createdById,
       createdAt: galleryImageCaptions.createdAt,
       isMain: galleryImageCaptions.isMain,
+      scope: sql<'gallery' | 'file'>`
+        CASE WHEN ${galleryImageCaptions.galleryImageId} IS NULL THEN 'file' ELSE 'gallery' END
+      `,
     })
       .from(galleryImageCaptions)
       .innerJoin(captions, eq(galleryImageCaptions.captionId, captions.captionId))
-      .where(eq(galleryImageCaptions.galleryImageId, imageId))
-      .orderBy(asc(galleryImageCaptions.isMain), asc(captions.captionId))
+      .where(or(
+        eq(galleryImageCaptions.galleryImageId, imageId),
+        and(
+          isNull(galleryImageCaptions.galleryImageId),
+          eq(galleryImageCaptions.fileId, imageCheck[0].fileId)
+        )
+      ))
+      .orderBy(
+        // gallery-scoped before file-level
+        sql`(${galleryImageCaptions.galleryImageId} IS NULL) ASC`,
+        // main first within a scope
+        sql`${galleryImageCaptions.isMain} DESC`,
+        asc(captions.captionId)
+      )
 
     return imageCaptions.map(c => ({
+      id: c.id,
       captionId: c.captionId,
       galleryImageId: c.galleryImageId,
+      fileId: c.fileId,
       caption: c.caption,
+      provenance: c.provenance,
       createdById: c.createdById,
       createdAt: c.createdAt.toISOString(),
       isMain: c.isMain,
+      scope: c.scope,
     }))
   } catch (error: any) {
     if (error.statusCode) throw error

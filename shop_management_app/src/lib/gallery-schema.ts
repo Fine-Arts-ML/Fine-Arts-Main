@@ -2,11 +2,14 @@
 // This file defines the database schema for the gallery management feature
 // Note: Uses oc_filecache.fileid (bigint PK) as the canonical file identifier
 
-import { pgTable, serial, varchar, text, integer, boolean, timestamp, bigint, uniqueIndex, index, type PgTableExtraConfig } from 'drizzle-orm/pg-core'
+import { pgTable, serial, varchar, text, integer, boolean, timestamp, bigint, uniqueIndex, index, check, type PgTableExtraConfig } from 'drizzle-orm/pg-core'
+import { sql } from 'drizzle-orm'
 import { userAccounts } from './auth-schema'
 import { ocFilecache } from './nextcloud-schema'
 
 // --- Global Caption Pool ---
+// NOTE: this is a TEXT DEDUPE DICTIONARY. A caption is only available to a given file
+// when a row in `galleryImageCaptions` links it (see the dual-scope rules below).
 export const captions = pgTable('bre_captions', {
   captionId: serial('caption_id').primaryKey(),
   caption: text('caption').notNull().unique(),
@@ -14,6 +17,10 @@ export const captions = pgTable('bre_captions', {
     .notNull()
     .references(() => userAccounts.id),
   createdAt: timestamp('created_at').notNull().defaultNow(),
+  // Provenance of the caption TEXT (authorship), NOT where it was surfaced.
+  // Named `provenance` deliberately: the client-side GalleryImageCaption type already
+  // uses `source` for 'shop' | 'gallery'.
+  provenance: varchar('provenance', { length: 32 }).notNull().default('manual'),
 })
 
 // Gallery Master Table
@@ -47,25 +54,49 @@ export const galleryImages = pgTable('bre_gallery_images', {
   addedAt: timestamp('added_at').notNull().defaultNow(),
 })
 
-// Gallery Image Captions Table (multiple captions per image, linked to global caption pool)
+// Gallery Image Captions Table — DUAL SCOPE.
+// A link is scoped to EITHER a gallery image OR a file, never both being NULL:
+//
+//   gallery_image_id set   -> "this caption applies to this image in THIS gallery"
+//                             (per-gallery caption choice; `isMain` is per gallery image)
+//   gallery_image_id NULL  -> "this caption applies to the FILE everywhere"
+//                             (file-level default; works for files in no gallery yet)
+//
+// Writes stay gallery-scoped so one gallery can never mutate another's selection.
+// File-level rows are produced by the caption generator / pre-gallery edits.
 export const galleryImageCaptions = pgTable('bre_gallery_image_captions', {
   id: serial('id').primaryKey(),
+  // Nullable: NULL marks a file-level link (see above). Migration 011.
   galleryImageId: integer('gallery_image_id')
-    .notNull()
     .references(() => galleryImages.id, { onDelete: 'cascade' }),
+  // Populated for both scopes; enables file-level lookups without a gallery hop.
+  fileId: bigint('file_id', { mode: 'number' })
+    .references(() => ocFilecache.fileid, { onDelete: 'cascade' }),
   captionId: integer('caption_id')
     .notNull()
     .references(() => captions.captionId, { onDelete: 'cascade' }),
+  // Main flag. Meaningful per gallery image; for file-level rows it is only a
+  // preference among file-level defaults and never overrides a gallery's own main.
   isMain: boolean('is_main').notNull().default(false),
   createdById: integer('created_by')
     .notNull()
     .references(() => userAccounts.id),
   createdAt: timestamp('created_at').notNull().defaultNow(),
 }, (table) => ({
+  // A link must be scoped to something (gallery image OR file).
+  hasScope: check('chk_gic_has_scope', sql`
+    ${table.galleryImageId} IS NOT NULL OR ${table.fileId} IS NOT NULL
+  `),
   indexes: {
-    uqGalleryImageCaption: uniqueIndex('uq_gallery_image_caption').on(table.galleryImageId, table.captionId),
-    galleryImageIdIdx: index('gallery_image_captions_gallery_image_id_idx').on(table.galleryImageId),
-    captionIdIdx: index('gallery_image_captions_caption_id_idx').on(table.captionId),
+    // Partial indexes — Postgres treats NULLs as distinct, so a plain unique index
+    // on (gallery_image_id, caption_id) would NOT constrain file-level rows.
+    uqGicGalleryCaption: uniqueIndex('uq_gic_gallery_caption')
+      .on(table.galleryImageId, table.captionId)
+      .where(sql`${table.galleryImageId} IS NOT NULL`),
+    uqGicFileCaption: uniqueIndex('uq_gic_file_caption')
+      .on(table.fileId, table.captionId)
+      .where(sql`${table.galleryImageId} IS NULL`),
+    gicFileIdx: index('idx_gic_file').on(table.fileId),
   },
 }))
 
@@ -73,6 +104,9 @@ export const galleryImageCaptions = pgTable('bre_gallery_image_captions', {
 // Already imported above
 
 // Type definitions
+export type CaptionProvenance = 'manual' | 'ai'
+export type CaptionScope = 'gallery' | 'file'
+
 export type Caption = typeof captions.$inferSelect
 export type NewCaption = typeof captions.$inferInsert
 export type Gallery = typeof galleries.$inferSelect

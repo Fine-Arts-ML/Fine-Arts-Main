@@ -4,7 +4,7 @@
  * Uses session-based isolation (session_id = userId from nuxt-auth-utils session).
  */
 import { eq, and } from 'drizzle-orm'
-import { breTagsStaging, breTagMapStaging, breDescriptionsStaging } from '~/lib/nextcloud-schema'
+import { breTagsStaging, breTagMapStaging, breDescriptionsStaging, breCaptionsStaging } from '~/lib/nextcloud-schema'
 import { getDb } from '~/lib/db'
 
 export default defineEventHandler(async (event: any) => {
@@ -20,11 +20,12 @@ export default defineEventHandler(async (event: any) => {
   // Read request body
   const body = await readBody(event)
   const { operation, targetId, fileId, data }: {
-    operation: 'update_description' | 'add_tag' | 'remove_tag'
+    operation: 'update_description' | 'update_caption' | 'add_tag' | 'remove_tag'
     targetId: number
     fileId?: string
     data?: {
       description?: string
+      caption?: string
       tagName?: string
     }
   } = body || {}
@@ -122,6 +123,31 @@ export default defineEventHandler(async (event: any) => {
 
       await db.delete(breTagMapStaging)
         .where(eq(breTagMapStaging.id, targetId))
+
+      return { success: true, id: targetId }
+    }
+
+    case 'update_caption': {
+      // Update a staged caption
+      const existing = await db.select()
+        .from(breCaptionsStaging)
+        .where(and(
+          eq(breCaptionsStaging.id, targetId),
+          eq(breCaptionsStaging.sessionId, sessionId)
+        ))
+        .limit(1)
+
+      if (existing.length === 0) {
+        throw createError({ statusCode: 404, statusMessage: 'Staged caption not found' })
+      }
+
+      if (!data?.caption) {
+        throw createError({ statusCode: 400, statusMessage: 'Caption text required' })
+      }
+
+      await db.update(breCaptionsStaging)
+        .set({ caption: data.caption })
+        .where(eq(breCaptionsStaging.id, targetId))
 
       return { success: true, id: targetId }
     }
