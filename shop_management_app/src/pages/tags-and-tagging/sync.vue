@@ -1,7 +1,11 @@
 <script setup lang="ts">
 import { useAuth } from '~/composables/useAuth'
 import { useImagePreview } from '~/composables/useImagePreview'
+import { useInfiniteList } from '~/composables/useInfiniteList'
 import ImagePreviewModal from '~/components/ImagePreviewModal.vue'
+// Shared "enlarged image + editable metadata" modal, used by the Tags, Captions and
+// Descriptions tabs. Extracted so the shell exists once instead of three times.
+import FileDetailModal from '~/components/gallery/FileDetailModal.vue'
 import {
   Tag,
   RefreshCw,
@@ -173,64 +177,62 @@ const isDrillDown = ref(false)
 const drilledClusterId = ref<number | null>(null)
 
 // List view state
-const listTags = ref<ListTag[]>([])
-const listLoading = ref(false)
 const listSearchQuery = ref('')
 const listFilterDesc = ref<'all' | 'has' | 'none'>('all')
 const listFilterColor = ref<'all' | 'true' | 'false'>('all')
 const listSortBy = ref<'name' | 'num_files'>('name')
 const listSortDirection = ref<'asc' | 'desc'>('asc')
-const listPage = ref(0)
-const listTotal = ref(0)
-const listPageSize = 50
 const expandedListTag = ref<number | null>(null)
 const listTagFiles = ref<Array<{ file_id: string; file_name: string; has_description: boolean; preview_url?: string }>>([])
 const listTagFilesLoading = ref(false)
 
+// All four tabs below paginate with useInfiniteList: results ACCUMULATE as the user
+// scrolls, replacing the old numbered Previous/Next paging. The page size stays 50 so
+// each network round-trip is unchanged; only the presentation differs.
+const INFINITE_PAGE_SIZE = 50
+
 // Descriptions view state
-const descriptionsLoading = ref(false)
 const descriptionsSearchQuery = ref('')
 // The Descriptions TAB already scopes to descriptions, so the tab is the filter.
 // Default 'has' (has a description) would be redundant; instead the useful options are
 // provenance-oriented, plus 'none' so captions/descriptions can be hand-filled for
 // files the generator never touched.
 const descriptionsFilter = ref<'all' | 'none'>('all')
-const descriptionsPage = ref(0)
-const descriptionsTotal = ref(0)
-const descriptionsPageSize = 50
-const descriptions = ref<Array<{
-  file_id: string
-  file_name: string
-  preview_url: string
-  descriptions: Array<{ id: number; description: string; pinned: boolean; createdAt: string }>
-}>>([])
 const selectedDescFileDetail = ref<FileDetail | null>(null)
 
 // Captions view state (production captions: global pool + file-level links)
-const captionsLoading = ref(false)
 const captionsSearchQuery = ref('')
 const captionsFilter = ref<'all' | 'has' | 'none' | 'manual' | 'ai'>('all')
-const captionsPage = ref(0)
+const captionStats = ref({ totalCaptions: 0, aiCaptions: 0, manualCaptions: 0 })
 
 // ---------- Files-with-tags view (picture-centric tag editing) ----------
 // The List View answers "which files have tag X?". This answers "what tags does
 // file Y have?" so a file's tags can be edited without hunting through 884 rows.
-const filesLoading = ref(false)
 const filesSearchQuery = ref('')
 const filesFilter = ref('all')
-const filesPage = ref(0)
-const filesTotal = ref(0)
-const filesPageSize = 50
-const filesWithTags = ref<any[]>([])
 
 // Per-file tag editing state
 const editingFileTags = ref<string | null>(null)   // file_id currently being edited
 const newFileTagInput = ref('')
 const fileTagsSaving = ref(false)
-const captionsTotal = ref(0)
-const captionsPageSize = 50
-const captionStats = ref({ totalCaptions: 0, aiCaptions: 0, manualCaptions: 0 })
-const captions = ref<Array<{
+// ---------- Infinite-scroll sentinel elements ----------
+// One per data tab. Declared before the list instances so each composable can be
+// handed its own sentinel and attach the observer without any manual ref copying.
+const listSentinelRef = ref<HTMLElement | null>(null)
+const descSentinelRef = ref<HTMLElement | null>(null)
+const captionSentinelRef = ref<HTMLElement | null>(null)
+const filesSentinelRef = ref<HTMLElement | null>(null)
+
+// ---------- Infinite-scroll list instances (one per data tab) ----------
+// Each wraps its endpoint in the shared accumulator so the tab grows as the user
+// scrolls, replacing the old numbered Previous/Next paging.
+interface DescriptionRow {
+  file_id: string
+  file_name: string
+  preview_url: string
+  descriptions: Array<{ id: number; description: string; pinned: boolean; createdAt: string }>
+}
+interface CaptionRow {
   file_id: string
   file_name: string
   preview_url: string
@@ -241,7 +243,112 @@ const captions = ref<Array<{
     createdAt: string
     usageCount: number
   }>
-}>>([])
+}
+
+const listTagsList = useInfiniteList<ListTag>({
+  pageSize: INFINITE_PAGE_SIZE,
+  sentinelRef: listSentinelRef,
+  fetchPage: async ({ limit, offset }) => {
+    const params: Record<string, string> = {
+      sort_by: listSortBy.value,
+      sort_order: listSortDirection.value,
+      limit: String(limit),
+      offset: String(offset),
+    }
+    if (listSearchQuery.value) params.search = listSearchQuery.value
+    if (listFilterDesc.value !== 'all') params.filter_desc = listFilterDesc.value
+    if (listFilterColor.value !== 'all') params.filter_color = listFilterColor.value
+
+    const result = await $fetch('/api/settings/rag-index/list-tags-with-desc-counts', {
+      method: 'GET',
+      query: params,
+    })
+    return { items: (result.tags || []) as ListTag[], total: result.total || 0 }
+  },
+})
+const listTags = listTagsList.items
+const listLoading = listTagsList.loading
+const listTotal = listTagsList.total
+
+const descriptionsList = useInfiniteList<DescriptionRow>({
+  pageSize: INFINITE_PAGE_SIZE,
+  sentinelRef: descSentinelRef,
+  fetchPage: async ({ limit, offset }) => {
+    const params: Record<string, string> = {
+      limit: String(limit),
+      offset: String(offset),
+    }
+    if (descriptionsSearchQuery.value) params.search = descriptionsSearchQuery.value
+    if (descriptionsFilter.value !== 'all') params.filter = descriptionsFilter.value
+
+    const result = await $fetch('/api/settings/rag-index/descriptions-list', {
+      method: 'GET',
+      query: params,
+    })
+    // Each entry is a file plus the array of descriptions attached to it.
+    const items = (result.descriptions || []).map((desc: any) => ({
+      file_id: desc.file_id,
+      file_name: desc.file_name,
+      preview_url: `/api/files/preview-proxy/${desc.file_id}?x=200&y=200`,
+      descriptions: desc.descriptions || [],
+    }))
+    return { items: items as DescriptionRow[], total: result.total || 0 }
+  },
+})
+const descriptions = descriptionsList.items
+const descriptionsLoading = descriptionsList.loading
+const descriptionsTotal = descriptionsList.total
+
+const captionsList = useInfiniteList<CaptionRow>({
+  pageSize: INFINITE_PAGE_SIZE,
+  sentinelRef: captionSentinelRef,
+  fetchPage: async ({ limit, offset }) => {
+    const params: Record<string, string> = {
+      limit: String(limit),
+      offset: String(offset),
+    }
+    if (captionsSearchQuery.value) params.search = captionsSearchQuery.value
+    if (captionsFilter.value !== 'all') params.filter = captionsFilter.value
+
+    const result = await $fetch('/api/settings/rag-index/captions-list', {
+      method: 'GET',
+      query: params,
+    })
+    const items = (result.captions || []).map((item: any) => ({
+      file_id: item.file_id,
+      file_name: item.file_name,
+      preview_url: `/api/files/preview-proxy/${item.file_id}?x=200&y=200`,
+      captions: item.captions || [],
+    }))
+    if (result.stats) captionStats.value = result.stats
+    return { items: items as CaptionRow[], total: result.total || 0 }
+  },
+})
+const captions = captionsList.items
+const captionsLoading = captionsList.loading
+const captionsTotal = captionsList.total
+
+const filesList = useInfiniteList<any>({
+  pageSize: INFINITE_PAGE_SIZE,
+  sentinelRef: filesSentinelRef,
+  fetchPage: async ({ limit, offset }) => {
+    const params: Record<string, string> = {
+      limit: String(limit),
+      offset: String(offset),
+    }
+    if (filesSearchQuery.value) params.search = filesSearchQuery.value
+    if (filesFilter.value !== 'all') params.filter = filesFilter.value
+
+    const result = await $fetch('/api/settings/rag-index/files-with-tags', {
+      method: 'GET',
+      query: params,
+    })
+    return { items: (result.files || []) as any[], total: result.total || 0 }
+  },
+})
+const filesWithTags = filesList.items
+const filesLoading = filesList.loading
+const filesTotal = filesList.total
 
 // Stats - prefer server-computed globalStats, fall back to defensive Set calculation
 const totalTags = computed(() => graphData.value.tags.length)
@@ -1510,39 +1617,13 @@ async function removeTagFromFile(tagId: number, fileId: string) {
 }
 
 // ========== List View Methods ==========
-async function fetchListTags() {
-  listLoading.value = true
-  try {
-    const params: Record<string, string> = {
-      sort_by: listSortBy.value,
-      sort_order: listSortDirection.value,
-      limit: String(listPageSize),
-      offset: String(listPage.value * listPageSize),
-    }
-    
-    if (listSearchQuery.value) {
-      params.search = listSearchQuery.value
-    }
-    if (listFilterDesc.value !== 'all') {
-      params.filter_desc = listFilterDesc.value
-    }
-    if (listFilterColor.value !== 'all') {
-      params.filter_color = listFilterColor.value
-    }
-    
-    const result = await $fetch('/api/settings/rag-index/list-tags-with-desc-counts', {
-      method: 'GET',
-      query: params,
-    })
-    
-    listTags.value = result.tags || []
-    listTotal.value = result.total || 0
-  } catch (error: any) {
-    console.error('Failed to fetch list tags:', error)
-    alert(`Failed to fetch tags: ${error.message || 'Unknown error'}`)
-  } finally {
-    listLoading.value = false
-  }
+/**
+ * Reload from the FIRST page. Every search / filter / sort change must go through
+ * this (not loadMore), otherwise accumulated rows from the previous query would
+ * stay appended below the new results.
+ */
+function fetchListTags() {
+  return listTagsList.reset()
 }
 
 async function fetchListTagFiles(tagId: number) {
@@ -1584,40 +1665,8 @@ function toggleListSort(column: 'name' | 'num_files') {
 }
 
 // ========== Descriptions View Methods ==========
-async function fetchDescriptions() {
-  descriptionsLoading.value = true
-  try {
-    const params: Record<string, string> = {
-      limit: String(descriptionsPageSize),
-      offset: String(descriptionsPage.value * descriptionsPageSize),
-    }
-    
-    if (descriptionsSearchQuery.value) {
-      params.search = descriptionsSearchQuery.value
-    }
-    if (descriptionsFilter.value !== 'all') {
-      params.filter = descriptionsFilter.value
-    }
-    
-    // Use dedicated descriptions-list endpoint
-    // Response: each entry has file_id + array of descriptions for that file
-    const result = await $fetch('/api/settings/rag-index/descriptions-list', {
-      method: 'GET',
-      query: params,
-    })
-    
-    descriptions.value = (result.descriptions || []).map((desc: any) => ({
-      file_id: desc.file_id,
-      file_name: desc.file_name,
-      preview_url: `/api/files/preview-proxy/${desc.file_id}?x=200&y=200`,
-      descriptions: desc.descriptions || [],
-    }))
-    descriptionsTotal.value = result.total || 0
-  } catch (error: any) {
-    console.error('Failed to fetch descriptions:', error)
-  } finally {
-    descriptionsLoading.value = false
-  }
+function fetchDescriptions() {
+  return descriptionsList.reset()
 }
 
 async function onDescFileClick(fileId: string) {
@@ -1627,75 +1676,21 @@ async function onDescFileClick(fileId: string) {
 }
 
 // ========== Captions View Methods ==========
-async function fetchCaptions() {
-  captionsLoading.value = true
-  try {
-    const params: Record<string, string> = {
-      limit: String(captionsPageSize),
-      offset: String(captionsPage.value * captionsPageSize),
-    }
-
-    if (captionsSearchQuery.value) {
-      params.search = captionsSearchQuery.value
-    }
-    if (captionsFilter.value !== 'all') {
-      params.filter = captionsFilter.value
-    }
-
-    const result = await $fetch('/api/settings/rag-index/captions-list', {
-      method: 'GET',
-      query: params,
-    })
-
-    captions.value = (result.captions || []).map((item: any) => ({
-      file_id: item.file_id,
-      file_name: item.file_name,
-      preview_url: `/api/files/preview-proxy/${item.file_id}?x=200&y=200`,
-      captions: item.captions || [],
-    }))
-    captionsTotal.value = result.total || 0
-    if (result.stats) {
-      captionStats.value = result.stats
-    }
-  } catch (error: any) {
-    console.error('Failed to fetch captions:', error)
-  } finally {
-    captionsLoading.value = false
-  }
+function fetchCaptions() {
+  return captionsList.reset()
 }
 
 function refreshCaptions() {
-  fetchCaptions()
+  return fetchCaptions()
 }
 
 // ========== Files With Tags View Methods ==========
-async function fetchFilesWithTags() {
-  filesLoading.value = true
-  try {
-    const params: Record<string, string> = {
-      limit: String(filesPageSize),
-      offset: String(filesPage.value * filesPageSize),
-    }
-
-    if (filesSearchQuery.value) params.search = filesSearchQuery.value
-    if (filesFilter.value !== 'all') params.filter = filesFilter.value
-
-    const result = await $fetch('/api/settings/rag-index/files-with-tags', {
-      method: 'GET',
-      query: params,
-    })
-
-    filesWithTags.value = result.files || []
-    filesTotal.value = result.total || 0
-  } catch (error: any) {
-    console.error('Failed to fetch files with tags:', error)
-  } finally {
-    filesLoading.value = false
-  }
+function fetchFilesWithTags() {
+  return filesList.reset()
 }
 
 function refreshFilesWithTags() {
-  fetchFilesWithTags()
+  return fetchFilesWithTags()
 }
 
 function startEditingFileTags(fileId: string) {
@@ -1765,32 +1760,356 @@ function openEnlargedPreview(fileId: string, fileName: string) {
 }
 
 // ========== Pin Toggle ==========
+/**
+ * Toggle a description's pinned flag.
+ *
+ * IMPORTANT — reactivity: `descriptions` comes from useInfiniteList, whose `items`
+ * is a shallowRef. Mutating a nested property (desc.pinned = ...) therefore does NOT
+ * notify Vue, and the card kept showing the old pin icon until the data was refetched
+ * (which is why the change only became visible after opening the enlarged view).
+ * Both views are now updated immutably so the card re-renders immediately.
+ *
+ * The new value is taken from the server response when available, so the UI cannot
+ * drift from the database.
+ */
 async function togglePin(descriptionId: number, currentPinned: boolean) {
+  const nextPinned = !currentPinned
+
   try {
     const result = await $fetch('/api/settings/rag-index/description-pin', {
       method: 'PUT',
-      body: { descriptionId, pinned: !currentPinned },
-    })
-    
-    // Update the description in place in the modal
-    if (selectedDescFileDetail.value) {
-      const desc = selectedDescFileDetail.value.descriptions.find((d: any) => d.id === descriptionId)
-      if (desc) {
-        desc.pinned = !currentPinned
-      }
+      body: { descriptionId, pinned: nextPinned },
+    }) as any
+
+    // Trust the server's value if it reports one; otherwise fall back to the request.
+    const appliedPinned =
+      typeof result?.description?.pinned === 'boolean'
+        ? result.description.pinned
+        : typeof result?.pinned === 'boolean'
+          ? result.pinned
+          : nextPinned
+
+    /**
+     * Mirrors the server's rule (see description-pin.put.ts step 2): a file may have
+     * at most ONE pinned description, and pinning one unpins the others.
+     *
+     * Only updating the clicked description left its siblings showing a stale
+     * "pinned" icon — both pins looked active until the data was refetched.
+     */
+    const isPinning = appliedPinned
+
+    /** Apply the server's exclusivity rule to one row's descriptions. */
+    const applyExclusivity = (list: any[]) =>
+      list.map((d: any) => {
+        if (d.id === descriptionId) return { ...d, pinned: appliedPinned }
+        // Unpin every sibling ONLY when this call pinned something.
+        return isPinning ? { ...d, pinned: false } : d
+      })
+
+    // Descriptions tab grid — IMMUTABLE update, required because `items` is a
+    // shallowRef. Rebuild the owning row and its descriptions array so Vue sees a
+    // new object identity.
+    const rows = descriptionsList.items.value
+    const owningRow = rows.find(r => r.descriptions?.some((d: any) => d.id === descriptionId))
+    if (owningRow) {
+      descriptionsList.updateItem(owningRow.file_id, (row: any) => ({
+        ...row,
+        descriptions: applyExclusivity(row.descriptions),
+      }))
     }
-    
-    // Also update in the descriptions grid
-    const descEntry = descriptions.value.find(d => d.descriptions.some((d2: any) => d2.id === descriptionId))
-    if (descEntry) {
-      const desc = descEntry.descriptions.find((d2: any) => d2.id === descriptionId)
-      if (desc) {
-        desc.pinned = !currentPinned
-      }
+
+    // Detail modal (a plain ref, so in-place mutation is fine — but keep it consistent)
+    if (selectedDescFileDetail.value) {
+      selectedDescFileDetail.value.descriptions = applyExclusivity(
+        selectedDescFileDetail.value.descriptions,
+      )
     }
   } catch (error: any) {
     console.error('Failed to toggle pin:', error)
     alert(`Failed to toggle pin: ${error.message || 'Unknown error'}`)
+  }
+}
+
+// ========== Detail Modal — Tags & Captions tabs ==========
+// The Descriptions tab already had selectedDescFileDetail. These mirror it so that
+// clicking a card's image opens an enlarged view in ANY of the three tabs.
+const selectedTagFileDetail = ref<FileDetail | null>(null)
+const selectedCaptionFileDetail = ref<any | null>(null)
+
+const tagDetailBusy = ref(false)
+const captionDetailBusy = ref(false)
+
+const addingTagInDetail = ref(false)
+const newDetailTag = ref('')
+
+const showCustomCaptionInput = ref(false)
+const newCustomCaption = ref('')
+const isCreatingCaption = ref(false)
+
+/** Open the Tags-tab detail for a card. */
+function openTagFileDetail(fileId: string) {
+  const row = filesList.items.value.find((r: any) => r.file_id === fileId)
+  if (!row) return
+  selectedTagFileDetail.value = {
+    file_id: row.file_id,
+    file_name: row.file_name,
+    preview_url: `/api/files/preview-proxy/${fileId}?x=800&y=800`,
+    tags: row.tags || [],
+    descriptions: [],
+  }
+  addingTagInDetail.value = false
+  newDetailTag.value = ''
+}
+
+/** Open the Captions-tab detail for a card. */
+function openCaptionFileDetail(fileId: string) {
+  const row = captionsList.items.value.find((r: any) => r.file_id === fileId)
+  if (!row) return
+  selectedCaptionFileDetail.value = row
+  showCustomCaptionInput.value = false
+  newCustomCaption.value = ''
+}
+
+function startAddTagInDetail() {
+  addingTagInDetail.value = true
+  newDetailTag.value = ''
+}
+
+/**
+ * Remove a tag from the file shown in the detail modal.
+ * Writes through the same endpoints as the Tags tab's inline control, then mirrors
+ * the change into both the modal and the underlying card.
+ */
+async function removeTagFromDetail(tagId: number) {
+  if (!selectedTagFileDetail.value || tagDetailBusy.value) return
+  const fileId = selectedTagFileDetail.value.file_id
+  tagDetailBusy.value = true
+  try {
+    await $fetch('/api/settings/rag-index/remove-tag-mapping', {
+      method: 'DELETE',
+      body: { tag_id: tagId, file_id: fileId },
+    })
+    selectedTagFileDetail.value = {
+      ...selectedTagFileDetail.value,
+      tags: selectedTagFileDetail.value.tags.filter(t => t.id !== tagId),
+    }
+    filesList.updateItem(fileId, (row: any) => ({
+      ...row,
+      tags: (row.tags || []).filter((t: any) => t.id !== tagId),
+    }))
+  } catch (error: any) {
+    console.error('Failed to remove tag:', error)
+    alert(`Failed to remove tag: ${error.message || 'Unknown error'}`)
+  } finally {
+    tagDetailBusy.value = false
+  }
+}
+
+/** Attach a tag to the file shown in the detail modal. */
+async function addTagFromDetail() {
+  if (!selectedTagFileDetail.value) return
+  const tagName = newDetailTag.value.trim()
+  if (!tagName || tagDetailBusy.value) return
+  const fileId = selectedTagFileDetail.value.file_id
+
+  tagDetailBusy.value = true
+  try {
+    await $fetch('/api/settings/rag-index/staging/update', {
+      method: 'PUT',
+      body: { operation: 'add_tag', targetId: 0, fileId, data: { tagName } },
+    })
+    // Reflect it locally with a temporary id; the next fetch replaces it with the
+    // real one. Avoids a refetch while keeping the UI responsive.
+    const optimistic = { id: -Date.now(), name: tagName }
+    selectedTagFileDetail.value = {
+      ...selectedTagFileDetail.value,
+      tags: [...(selectedTagFileDetail.value.tags || []), optimistic],
+    }
+    filesList.updateItem(fileId, (row: any) => ({
+      ...row,
+      tags: [...(row.tags || []), optimistic],
+    }))
+    newDetailTag.value = ''
+    addingTagInDetail.value = false
+  } catch (error: any) {
+    console.error('Failed to add tag:', error)
+    alert(`Failed to add tag: ${error.message || 'Unknown error'}`)
+  } finally {
+    tagDetailBusy.value = false
+  }
+}
+
+/**
+ * Create a hand-written caption for the file in the Captions detail modal.
+ * Mirrors createCustomDescription: POST, then push into both the modal and the
+ * underlying card (immutably, since the list is a shallowRef).
+ */
+async function createCustomCaption() {
+  if (!selectedCaptionFileDetail.value) return
+  const caption = newCustomCaption.value.trim()
+  if (caption.length < 3) return
+
+  isCreatingCaption.value = true
+  try {
+    const result = await $fetch('/api/settings/rag-index/caption-create', {
+      method: 'POST',
+      body: { file_id: selectedCaptionFileDetail.value.file_id, caption },
+    }) as any
+
+    const created = result?.caption
+    if (created) {
+      selectedCaptionFileDetail.value = {
+        ...selectedCaptionFileDetail.value,
+        captions: [...(selectedCaptionFileDetail.value.captions || []), created],
+      }
+      captionsList.updateItem(selectedCaptionFileDetail.value.file_id, (row: any) => ({
+        ...row,
+        captions: [...(row.captions || []), created],
+      }))
+      captionStats.value = {
+        ...captionStats.value,
+        totalCaptions: captionStats.value.totalCaptions + 1,
+        manualCaptions: captionStats.value.manualCaptions + 1,
+      }
+    }
+    newCustomCaption.value = ''
+    showCustomCaptionInput.value = false
+  } catch (error: any) {
+    console.error('Failed to create caption:', error)
+    alert(`Failed to create caption: ${error.message || 'Unknown error'}`)
+  } finally {
+    isCreatingCaption.value = false
+  }
+}
+
+/**
+ * Remove a caption link from the file in the Captions detail modal.
+ * Same endpoint and same "unlink one, prune when orphaned" rule as the card's inline
+ * control, then keeps the modal in sync with the card.
+ */
+async function removeCaptionFromDetail(caption: any) {
+  if (!selectedCaptionFileDetail.value || captionDetailBusy.value) return
+
+  const usage = Number(caption.usageCount) || 1
+  if (!confirm(usage > 1
+    ? `Remove this caption?\n\nIt is referenced by ${usage} links; the other ${usage - 1} will keep it.`
+    : 'Remove this caption?\n\nIt is not used anywhere else, so it will be deleted permanently.')) return
+
+  captionDetailBusy.value = true
+  const fileId = selectedCaptionFileDetail.value.file_id
+  try {
+    const result = await $fetch('/api/settings/rag-index/caption-link', {
+      method: 'DELETE',
+      body: { linkId: caption.linkId },
+    }) as any
+
+    selectedCaptionFileDetail.value = {
+      ...selectedCaptionFileDetail.value,
+      captions: (selectedCaptionFileDetail.value.captions || []).filter((c: any) => c.linkId !== caption.linkId),
+    }
+
+    captionsList.updateItem(fileId, (row: any) => ({
+      ...row,
+      captions: (row.captions || []).filter((c: any) => c.linkId !== caption.linkId),
+    }))
+
+    captionsList.items.value = captionsList.items.value.map((row: any) => ({
+      ...row,
+      captions: (row.captions || []).map((c: any) =>
+        c.captionId === caption.captionId && c.linkId !== caption.linkId
+          ? { ...c, usageCount: Math.max(0, Number(c.usageCount) - 1) }
+          : c,
+      ),
+    }))
+
+    if (result?.captionDeleted) {
+      captionStats.value = {
+        totalCaptions: Math.max(0, captionStats.value.totalCaptions - 1),
+        manualCaptions: Math.max(0, captionStats.value.manualCaptions - 1),
+      }
+    }
+  } catch (error: any) {
+    console.error('Failed to remove caption:', error)
+    alert(`Failed to remove caption: ${error?.data?.statusMessage || error.message || 'Unknown error'}`)
+  } finally {
+    captionDetailBusy.value = false
+  }
+}
+
+// ========== Caption Link Removal ==========
+/** Guards the delete request so a double-click cannot fire two DELETEs. */
+const captionLinkBusy = ref(false)
+
+/**
+ * Detach ONE caption from ONE file.
+ *
+ * Targets the junction PRIMARY KEY (linkId), never captionId — several links can
+ * share the same caption text, so deleting by captionId would sever all of them.
+ *
+ * The server deletes the link and then prunes the caption text ONLY if no links
+ * remain, so `captionDeleted` tells us whether the row should disappear from the
+ * pool entirely. The client mirrors that here:
+ *   - remove the link from this card
+ *   - if this was the last link on the card, drop the whole card
+ *   - decrement the ×N counters of the same captionId elsewhere, so the badge stays
+ *     truthful without a full refetch
+ */
+async function removeCaptionLink(fileId: string, caption: any) {
+  if (captionLinkBusy.value) return
+
+  const usage = Number(caption.usageCount) || 1
+  const message = usage > 1
+    ? `Remove this caption from ${caption.file_name || 'this file'}?\n\nIt is referenced by ${usage} links; the other ${usage - 1} will keep it.`
+    : `Remove this caption from ${caption.file_name || 'this file'}?\n\nIt is not used anywhere else, so the caption will be deleted permanently.`
+
+  if (!confirm(message)) return
+
+  captionLinkBusy.value = true
+  try {
+    const result = await $fetch('/api/settings/rag-index/caption-link', {
+      method: 'DELETE',
+      body: { linkId: caption.linkId },
+    }) as any
+
+    // Remove the link from the owning card.
+    captionsList.updateItem(fileId, (row: any) => ({
+      ...row,
+      captions: row.captions.filter((c: any) => c.linkId !== caption.linkId),
+    }))
+
+    // A card with no captions left should not render an empty tile.
+    const remaining = captionsList.items.value.find((r: any) => r.file_id === fileId)
+    if (remaining && remaining.captions.length === 0) {
+      captionsList.removeItem(fileId)
+    }
+
+    // Keep the ×N badge honest for every other card showing the same caption text.
+    captionsList.items.value = captionsList.items.value.map((row: any) => ({
+      ...row,
+      captions: row.captions.map((c: any) =>
+        c.captionId === caption.captionId && c.linkId !== caption.linkId
+          ? { ...c, usageCount: Math.max(0, Number(c.usageCount) - 1) }
+          : c,
+      ),
+    }))
+
+    if (result?.captionDeleted) {
+      // The text left the pool, so the header counters are now stale.
+      captionStats.value = {
+        totalCaptions: Math.max(0, captionStats.value.totalCaptions - 1),
+        aiCaptions: caption.provenance === 'ai'
+          ? Math.max(0, captionStats.value.aiCaptions - 1)
+          : captionStats.value.aiCaptions,
+        manualCaptions: caption.provenance !== 'ai'
+          ? Math.max(0, captionStats.value.manualCaptions - 1)
+          : captionStats.value.manualCaptions,
+      }
+    }
+  } catch (error: any) {
+    console.error('Failed to remove caption link:', error)
+    alert(`Failed to remove caption: ${error?.data?.statusMessage || error.message || 'Unknown error'}`)
+  } finally {
+    captionLinkBusy.value = false
   }
 }
 
@@ -1822,16 +2141,19 @@ async function createCustomDescription() {
       })
     }
     
-    // Add/update in the descriptions grid
-    const descEntry = descriptions.value.find(d => d.file_id === selectedDescFileDetail.value.file_id)
-    if (descEntry) {
-      descEntry.descriptions.push({
-        id: result.description.id,
-        description: result.description.description,
-        pinned: result.description.pinned,
-        createdAt: new Date().toISOString(),
-      })
+    // Add to the descriptions grid. IMMUTABLE update — `push()` on a shallowRef's
+    // nested array would not notify Vue, so the new description would be invisible
+    // until the next fetch (same class of bug as the pin toggle).
+    const newDesc = {
+      id: result.description.id,
+      description: result.description.description,
+      pinned: result.description.pinned,
+      createdAt: new Date().toISOString(),
     }
+    descriptionsList.updateItem(selectedDescFileDetail.value.file_id, (row: any) => ({
+      ...row,
+      descriptions: [...row.descriptions, newDesc],
+    }))
     
     // Reset input
     newCustomDescription.value = ''
@@ -1886,17 +2208,52 @@ onMounted(() => {
   window.addEventListener('keydown', handleKeyDown)
 })
 
+// ---------- Infinite scroll wiring ----------
+// Each tab owns one sentinel element, handed to its composable at construction so
+// the observer always attaches to the live DOM node without manual ref copying.
+// Only the ACTIVE tab is observed: a hidden tab's sentinel is display:none and
+// would either never intersect or fire spuriously when the tab becomes visible.
+/** Map tab -> the composable that owns that tab's list. */
+const tabLists = {
+  list: listTagsList,
+  descriptions: descriptionsList,
+  captions: captionsList,
+  files: filesList,
+} as const
+
+type DataTab = keyof typeof tabLists
+
+/** Load a tab's first page from scratch, then attach its observer. */
+async function loadTab(tab: DataTab) {
+  const list = tabLists[tab]
+  list.teardown()
+  await list.reset()
+  // The sentinel is rendered behind v-if="hasMore", which only becomes true once
+  // the first response arrives, so wait for the DOM before observing it.
+  await nextTick()
+  list.observe()
+}
+
 watch(activeTab, (newTab) => {
-  if (newTab === 'list') {
-    fetchListTags()
-  } else if (newTab === 'descriptions') {
-    fetchDescriptions()
-  } else if (newTab === 'captions') {
-    fetchCaptions()
-  } else if (newTab === 'files') {
-    fetchFilesWithTags()
+  if (newTab in tabLists) {
+    loadTab(newTab as DataTab)
   }
 })
+
+// Re-arm the observer after every appended batch. IntersectionObserver only fires on
+// transitions, and the sentinel is still intersecting after rows are appended, so it
+// must be recreated to trigger the next page.
+watch(
+  () => Object.values(tabLists).map(l => l.items.value.length),
+  () => {
+    const tab = activeTab.value as DataTab
+    if (!(tab in tabLists)) return
+    const list = tabLists[tab]
+    if (list.hasMore.value && !list.loadingMore.value) {
+      nextTick(() => list.observe())
+    }
+  },
+)
 
 // Refresh handlers
 function refreshGraph() {
@@ -1904,12 +2261,34 @@ function refreshGraph() {
 }
 
 function refreshList() {
-  fetchListTags()
+  return fetchListTags()
 }
 
 function refreshDescriptions() {
-  fetchDescriptions()
+  return fetchDescriptions()
 }
+
+/**
+ * Refresh whichever tab is showing. Previously this was an inline ternary in the
+ * header template that had no branch for the Files tab, so Refresh silently did
+ * nothing there.
+ */
+async function refreshActiveTab() {
+  const tab = activeTab.value
+  if (tab === 'graph') return refreshGraph()
+  if (tab === 'files') return refreshFilesWithTags()
+  // All data tabs reload from page one; loadTab also re-arms the observer.
+  if (tab in tabLists) return loadTab(tab as DataTab)
+}
+
+/** Spinner state for the header Refresh button across every tab. */
+const isRefreshing = computed(() =>
+  isLoading.value
+  || listLoading.value
+  || descriptionsLoading.value
+  || captionsLoading.value
+  || filesLoading.value,
+)
 </script>
 
 <template>
@@ -1928,11 +2307,11 @@ function refreshDescriptions() {
         </div>
         <div class="flex items-center gap-2">
           <button
-            @click="activeTab === 'graph' ? refreshGraph() : activeTab === 'list' ? refreshList() : activeTab === 'captions' ? refreshCaptions() : refreshDescriptions()"
-            :disabled="isLoading || listLoading || descriptionsLoading || captionsLoading"
+            @click="refreshActiveTab()"
+            :disabled="isRefreshing"
             class="px-3 py-2 text-sm bg-blue-100 dark:bg-blue-900/30 text-blue-700 dark:text-blue-400 rounded-lg hover:bg-blue-200 dark:hover:bg-blue-900/50 disabled:opacity-50 flex items-center gap-2"
           >
-            <RefreshCw :class="{ 'animate-spin': isLoading || listLoading || descriptionsLoading || captionsLoading }" class="w-4 h-4" />
+            <RefreshCw :class="{ 'animate-spin': isRefreshing }" class="w-4 h-4" />
             Refresh
           </button>
         </div>
@@ -1981,7 +2360,7 @@ function refreshDescriptions() {
             class="px-6 py-4 text-sm font-medium border-b-2 flex items-center gap-2"
           >
             <Filter class="w-4 h-4" />
-            List View
+            Available Tags
           </button>
           <!-- File-centric view: one row per picture with its tags attached and editable.
                List View is tag-centric ("which files have tag X?"); this answers
@@ -1993,8 +2372,8 @@ function refreshDescriptions() {
               : 'border-transparent text-gray-500 dark:text-gray-400 hover:text-gray-700 dark:hover:text-gray-300 hover:border-gray-300'"
             class="px-6 py-4 text-sm font-medium border-b-2 flex items-center gap-2"
           >
-            <ImageIcon class="w-4 h-4" />
-            Files
+            <Tag class="w-4 h-4" />
+            Tags
           </button>
           <button
             @click="activeTab = 'descriptions'"
@@ -2351,27 +2730,31 @@ function refreshDescriptions() {
           </table>
         </div>
         
-        <!-- Pagination -->
-        <div v-if="listTotal > listPageSize" class="flex items-center justify-between mt-4">
+        <!-- Infinite scroll footer: sentinel + count + manual fallback.
+             The sentinel is the IntersectionObserver target; scrolling it into view
+             appends the next 50 rows. The button remains for keyboard/AT users and
+             for browsers where the observer has not attached yet. -->
+        <div class="mt-4 flex flex-col items-center gap-2">
           <p class="text-sm text-gray-500 dark:text-gray-400">
-            Showing {{ listPage * listPageSize + 1 }} to {{ Math.min((listPage + 1) * listPageSize, listTotal) }} of {{ listTotal }} tags
+            Showing {{ listTags.length }} of {{ listTotal }} tags
           </p>
-          <div class="flex gap-2">
+          <div
+            v-if="listTagsList.hasMore.value"
+            ref="listSentinelRef"
+            class="w-full py-3 text-center"
+          >
+            <Loader2 v-if="listTagsList.loadingMore.value" class="w-5 h-5 animate-spin text-gray-400 mx-auto" />
             <button
-              @click="listPage = Math.max(0, listPage - 1)"
-              :disabled="listPage === 0"
-              class="px-3 py-1 text-sm bg-gray-100 dark:bg-gray-700 rounded hover:bg-gray-200 dark:hover:bg-gray-600 disabled:opacity-50"
+              v-else
+              @click="listTagsList.loadMore()"
+              class="px-4 py-1.5 text-sm bg-gray-100 dark:bg-gray-700 text-gray-700 dark:text-gray-200 rounded-lg hover:bg-gray-200 dark:hover:bg-gray-600"
             >
-              Previous
-            </button>
-            <button
-              @click="listPage = Math.min(Math.ceil(listTotal / listPageSize) - 1, listPage + 1)"
-              :disabled="listPage >= Math.ceil(listTotal / listPageSize) - 1"
-              class="px-3 py-1 text-sm bg-gray-100 dark:bg-gray-700 rounded hover:bg-gray-200 dark:hover:bg-gray-600 disabled:opacity-50"
-            >
-              Next
+              Load more tags
             </button>
           </div>
+          <p v-else-if="listTags.length > 0" class="text-xs text-gray-400 dark:text-gray-500">
+            All tags loaded
+          </p>
         </div>
       </div>
 
@@ -2463,7 +2846,10 @@ function refreshDescriptions() {
                     <Pin v-if="d.pinned" class="w-3 h-3 text-yellow-500 fill-yellow-500" />
                     <PinOff v-else class="w-3 h-3 text-gray-400" />
                   </button>
-                  <span v-if="d.pinned" class="text-yellow-600 dark:text-yellow-400 font-medium mr-1">📌</span>
+                  <!-- NOTE: no separate "(pinned)" label here. An empty <span> with
+                       mr-1 used to render when pinned, and because the row is a flex
+                       container with gap-1 it pushed the text ~4px right compared with
+                       an unpinned row. The yellow pin icon is the indicator. -->
                   <span class="line-clamp-3 flex-1">{{ d.description }}</span>
                 </div>
               </div>
@@ -2475,27 +2861,28 @@ function refreshDescriptions() {
           </div>
         </div>
         
-        <!-- Pagination -->
-        <div v-if="descriptionsTotal > descriptionsPageSize" class="flex items-center justify-between mt-4">
+        <!-- Infinite scroll footer -->
+        <div class="mt-4 flex flex-col items-center gap-2">
           <p class="text-sm text-gray-500 dark:text-gray-400">
-            Showing {{ descriptionsPage * descriptionsPageSize + 1 }} to {{ Math.min((descriptionsPage + 1) * descriptionsPageSize, descriptionsTotal) }} of {{ descriptionsTotal }}
+            Showing {{ descriptions.length }} of {{ descriptionsTotal }} pictures
           </p>
-          <div class="flex gap-2">
+          <div
+            v-if="descriptionsList.hasMore.value"
+            ref="descSentinelRef"
+            class="w-full py-3 text-center"
+          >
+            <Loader2 v-if="descriptionsList.loadingMore.value" class="w-5 h-5 animate-spin text-gray-400 mx-auto" />
             <button
-              @click="descriptionsPage = Math.max(0, descriptionsPage - 1)"
-              :disabled="descriptionsPage === 0"
-              class="px-3 py-1 text-sm bg-gray-100 dark:bg-gray-700 rounded hover:bg-gray-200 dark:hover:bg-gray-600 disabled:opacity-50"
+              v-else
+              @click="descriptionsList.loadMore()"
+              class="px-4 py-1.5 text-sm bg-gray-100 dark:bg-gray-700 text-gray-700 dark:text-gray-200 rounded-lg hover:bg-gray-200 dark:hover:bg-gray-600"
             >
-              Previous
-            </button>
-            <button
-              @click="descriptionsPage = Math.min(Math.ceil(descriptionsTotal / descriptionsPageSize) - 1, descriptionsPage + 1)"
-              :disabled="descriptionsPage >= Math.ceil(descriptionsTotal / descriptionsPageSize) - 1"
-              class="px-3 py-1 text-sm bg-gray-100 dark:bg-gray-700 rounded hover:bg-gray-200 dark:hover:bg-gray-600 disabled:opacity-50"
-            >
-              Next
+              Load more
             </button>
           </div>
+          <p v-else-if="descriptions.length > 0" class="text-xs text-gray-400 dark:text-gray-500">
+            All descriptions loaded
+          </p>
         </div>
       </div>
 
@@ -2564,9 +2951,14 @@ function refreshDescriptions() {
           <div
             v-for="cap in captions"
             :key="cap.file_id"
-            class="bg-gray-50 dark:bg-gray-700 rounded-lg border border-gray-200 dark:border-gray-600 overflow-hidden"
+            @click="openCaptionFileDetail(cap.file_id)"
+            class="bg-gray-50 dark:bg-gray-700 rounded-lg border border-gray-200 dark:border-gray-600 overflow-hidden cursor-pointer hover:border-blue-300 dark:hover:border-blue-600 transition-colors"
+            :class="selectedCaptionFileDetail?.file_id === cap.file_id ? 'border-blue-400 dark:border-blue-500 ring-2 ring-blue-200 dark:ring-blue-800' : ''"
           >
-            <div class="h-32 bg-gray-200 dark:bg-gray-600 overflow-hidden relative group">
+            <!-- Clicking the picture opens the caption detail modal (mirrors the
+                 Descriptions tab). The corner button keeps the pure full-screen
+                 preview as a separate, explicit action. -->
+            <div class="h-32 bg-gray-200 dark:bg-gray-600 overflow-hidden relative group cursor-pointer" @click="openCaptionFileDetail(cap.file_id)">
               <img
                 :src="cap.preview_url"
                 :alt="cap.file_name"
@@ -2576,7 +2968,7 @@ function refreshDescriptions() {
               <button
                 @click.stop="openEnlargedPreview(cap.file_id, cap.file_name)"
                 class="absolute top-2 right-2 p-1.5 rounded-md bg-black/50 text-white opacity-0 group-hover:opacity-100 transition-opacity hover:bg-black/70"
-                title="View enlarged"
+                title="View full screen"
               >
                 <ZoomIn class="w-3.5 h-3.5" />
               </button>
@@ -2586,8 +2978,8 @@ function refreshDescriptions() {
               <div class="space-y-1.5">
                 <div
                   v-for="c in cap.captions"
-                  :key="`${c.captionId}-${cap.file_id}`"
-                  class="flex items-start gap-2"
+                  :key="`${c.linkId}-${cap.file_id}`"
+                  class="group/caption flex items-start gap-2"
                 >
                   <span
                     :class="c.provenance === 'ai'
@@ -2605,33 +2997,48 @@ function refreshDescriptions() {
                   >
                     ×{{ c.usageCount }}
                   </span>
+                  <!-- Detach THIS ONE link. The tooltip states the consequence up
+                       front, because the two outcomes differ: a caption used by other
+                       files is only unlinked here, while an unused one is deleted from
+                       the pool entirely. -->
+                  <button
+                    @click="removeCaptionLink(cap.file_id, c)"
+                    :disabled="captionLinkBusy"
+                    class="flex-shrink-0 opacity-0 group-hover/caption:opacity-100 inline-flex w-4 h-4 items-center justify-center rounded-full text-gray-400 hover:text-red-600 hover:bg-red-50 dark:hover:bg-red-900/30 disabled:opacity-40 transition-opacity"
+                    :title="c.usageCount > 1
+                      ? `Unlink from this file only — caption is used by ${c.usageCount} links and will be kept`
+                      : 'Remove this caption — it is not used anywhere else'"
+                  >
+                    <X class="w-2.5 h-2.5" />
+                  </button>
                 </div>
               </div>
             </div>
           </div>
         </div>
 
-        <!-- Pagination -->
-        <div v-if="captionsTotal > captionsPageSize" class="flex items-center justify-between mt-4">
+        <!-- Infinite scroll footer -->
+        <div class="mt-4 flex flex-col items-center gap-2">
           <p class="text-sm text-gray-500 dark:text-gray-400">
-            Showing {{ captionsPage * captionsPageSize + 1 }} to {{ Math.min((captionsPage + 1) * captionsPageSize, captionsTotal) }} of {{ captionsTotal }}
+            Showing {{ captions.length }} of {{ captionsTotal }} pictures
           </p>
-          <div class="flex gap-2">
+          <div
+            v-if="captionsList.hasMore.value"
+            ref="captionSentinelRef"
+            class="w-full py-3 text-center"
+          >
+            <Loader2 v-if="captionsList.loadingMore.value" class="w-5 h-5 animate-spin text-gray-400 mx-auto" />
             <button
-              @click="captionsPage = Math.max(0, captionsPage - 1)"
-              :disabled="captionsPage === 0"
-              class="px-3 py-1 text-sm bg-gray-100 dark:bg-gray-700 rounded hover:bg-gray-200 dark:hover:bg-gray-600 disabled:opacity-50"
+              v-else
+              @click="captionsList.loadMore()"
+              class="px-4 py-1.5 text-sm bg-gray-100 dark:bg-gray-700 text-gray-700 dark:text-gray-200 rounded-lg hover:bg-gray-200 dark:hover:bg-gray-600"
             >
-              Previous
-            </button>
-            <button
-              @click="captionsPage = Math.min(Math.ceil(captionsTotal / captionsPageSize) - 1, captionsPage + 1)"
-              :disabled="captionsPage >= Math.ceil(captionsTotal / captionsPageSize) - 1"
-              class="px-3 py-1 text-sm bg-gray-100 dark:bg-gray-700 rounded hover:bg-gray-200 dark:hover:bg-gray-600 disabled:opacity-50"
-            >
-              Next
+              Load more
             </button>
           </div>
+          <p v-else-if="captions.length > 0" class="text-xs text-gray-400 dark:text-gray-500">
+            All captions loaded
+          </p>
         </div>
       </div>
       <!-- Files With Tags Tab (picture-centric tag editing) -->
@@ -2644,7 +3051,7 @@ function refreshDescriptions() {
               <input
                 v-model="filesSearchQuery"
                 type="text"
-                placeholder="Search picture names..."
+                placeholder="Search file names..."
                 @input="fetchFilesWithTags()"
                 class="w-full pl-10 pr-4 py-2 border border-gray-300 dark:border-gray-600 rounded-lg bg-white dark:bg-gray-800 text-gray-900 dark:text-gray-100 focus:ring-2 focus:ring-blue-500 focus:border-transparent"
               />
@@ -2655,11 +3062,14 @@ function refreshDescriptions() {
             class="px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-lg bg-white dark:bg-gray-800 text-gray-900 dark:text-gray-100"
             @change="fetchFilesWithTags()"
           >
-            <option value="all">All Pictures</option>
-            <option value="untagged">Without Tags</option>
+            <!-- Tags-only filter set, mirroring the Descriptions and Captions tabs.
+                 The caption/description options were removed: this tab is the TAG view,
+                 so filtering it by another dimension duplicated what those tabs already
+                 do. Tags also have no `provenance` column (unlike bre_captions), so
+                 there is no Manual/AI split to offer here. -->
+            <option value="all">All Files</option>
             <option value="tagged">With Tags</option>
-            <option value="no_caption">Without Caption</option>
-            <option value="no_desc">Without Description</option>
+            <option value="untagged">Without Tags</option>
           </select>
           <button
             @click="refreshFilesWithTags"
@@ -2671,9 +3081,10 @@ function refreshDescriptions() {
         </div>
 
         <p class="mb-3 text-xs text-gray-500 dark:text-gray-400">
-          Pictures from the folders configured in
-          <NuxtLink to="/settings/app/browse" class="underline hover:text-gray-700 dark:hover:text-gray-300">App Settings &rarr; Browse</NuxtLink>.
-          Version-history copies, trash and non-image files are excluded.
+          Every picture and the tags attached to it, editable in place. Pictures come
+          from the folders configured in
+          <NuxtLink to="/settings/app/browse" class="underline hover:text-gray-700 dark:hover:text-gray-300">App Settings &rarr; Browse</NuxtLink>;
+          version-history copies, trash and non-image files are excluded.
         </p>
 
         <!-- Loading / Empty -->
@@ -2682,7 +3093,7 @@ function refreshDescriptions() {
         </div>
         <div v-else-if="filesWithTags.length === 0" class="text-center py-12 text-gray-400">
           <ImageIcon class="w-12 h-12 mx-auto mb-3" />
-          <p class="text-sm">No pictures match this filter.</p>
+          <p class="text-sm">No files match this filter.</p>
         </div>
 
         <!-- File rows -->
@@ -2691,13 +3102,19 @@ function refreshDescriptions() {
             v-for="file in filesWithTags"
             :key="file.file_id"
             class="p-3 flex items-start gap-3"
-            :class="editingFileTags === file.file_id ? 'bg-blue-50/50 dark:bg-blue-900/10' : ''"
+            :class="[
+              editingFileTags === file.file_id ? 'bg-blue-50/50 dark:bg-blue-900/10' : '',
+              selectedTagFileDetail?.file_id === file.file_id
+                ? 'ring-2 ring-blue-200 dark:ring-blue-800'
+                : '',
+            ]"
           >
-            <!-- Thumbnail -->
+            <!-- Thumbnail: opens the tag detail modal for this file, mirroring the
+                 Descriptions and Captions tabs. -->
             <button
-              @click="openEnlargedPreview(file.file_id, file.file_name)"
+              @click="openTagFileDetail(file.file_id)"
               class="flex-shrink-0 w-14 h-14 rounded overflow-hidden border border-gray-200 dark:border-gray-600 hover:opacity-80"
-              title="View enlarged"
+              title="View details and edit tags"
             >
               <img
                 :src="file.preview_url"
@@ -2791,137 +3208,282 @@ function refreshDescriptions() {
           </div>
         </div>
 
-        <!-- Pagination -->
-        <div v-if="filesTotal > filesPageSize" class="flex items-center justify-between mt-4">
+        <!-- Infinite scroll footer -->
+        <div class="mt-4 flex flex-col items-center gap-2">
           <p class="text-sm text-gray-500 dark:text-gray-400">
-            Showing {{ filesPage * filesPageSize + 1 }} to {{ Math.min((filesPage + 1) * filesPageSize, filesTotal) }} of {{ filesTotal }} pictures
+            Showing {{ filesWithTags.length }} of {{ filesTotal }} pictures
           </p>
-          <div class="flex gap-2">
+          <div
+            v-if="filesList.hasMore.value"
+            ref="filesSentinelRef"
+            class="w-full py-3 text-center"
+          >
+            <Loader2 v-if="filesList.loadingMore.value" class="w-5 h-5 animate-spin text-gray-400 mx-auto" />
             <button
-              @click="filesPage = Math.max(0, filesPage - 1)"
-              :disabled="filesPage === 0"
-              class="px-3 py-1 text-sm bg-gray-100 dark:bg-gray-700 rounded hover:bg-gray-200 dark:hover:bg-gray-600 disabled:opacity-50"
+              v-else
+              @click="filesList.loadMore()"
+              class="px-4 py-1.5 text-sm bg-gray-100 dark:bg-gray-700 text-gray-700 dark:text-gray-200 rounded-lg hover:bg-gray-200 dark:hover:bg-gray-600"
             >
-              Previous
-            </button>
-            <button
-              @click="filesPage = Math.min(Math.ceil(filesTotal / filesPageSize) - 1, filesPage + 1)"
-              :disabled="filesPage >= Math.ceil(filesTotal / filesPageSize) - 1"
-              class="px-3 py-1 text-sm bg-gray-100 dark:bg-gray-700 rounded hover:bg-gray-200 dark:hover:bg-gray-600 disabled:opacity-50"
-            >
-              Next
+              Load more pictures
             </button>
           </div>
+          <p v-else-if="filesWithTags.length > 0" class="text-xs text-gray-400 dark:text-gray-500">
+            All pictures loaded
+          </p>
         </div>
       </div>
     </div>
 
-    <!-- File Detail Modal (for descriptions tab) -->
-    <Teleport to="body">
-      <div v-if="selectedDescFileDetail && activeTab === 'descriptions'" class="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50" @click.self="selectedDescFileDetail = null">
-        <div class="bg-white dark:bg-gray-800 rounded-lg border border-gray-200 dark:border-gray-700 w-full max-w-3xl max-h-[90vh] overflow-y-auto">
-          <div class="p-6">
-            <!-- Header -->
-            <div class="flex items-center justify-between mb-4">
-              <h3 class="text-lg font-semibold text-gray-900 dark:text-gray-100">{{ selectedDescFileDetail.file_name }}</h3>
-              <button
-                @click="selectedDescFileDetail = null"
-                class="p-1 text-gray-400 hover:text-gray-600 dark:hover:text-gray-300"
-              >
-                <X class="w-5 h-5" />
-              </button>
-            </div>
-            
-            <!-- Image Preview with Enlarge Button -->
-            <div class="mb-4 rounded-lg overflow-hidden bg-gray-100 dark:bg-gray-700 relative group">
-              <img
-                :src="selectedDescFileDetail.preview_url"
-                :alt="selectedDescFileDetail.file_name"
-                class="w-full h-80 object-cover"
-                @error="(e: any) => e.target.style.display='none'"
+    <!-- File Detail Modal — shared by the Tags, Captions and Descriptions tabs.
+         Clicking a card's image opens this in whichever tab you are in, showing an
+         enlarged picture plus that tab's own content and edit controls beneath it.
+         Which section renders is decided by activeTab, so the shell is written once. -->
+    <!-- ---------- TAGS tab detail ---------- -->
+    <FileDetailModal
+      v-if="activeTab === 'files' && selectedTagFileDetail"
+      :file="selectedTagFileDetail"
+      @close="selectedTagFileDetail = null"
+      @enlarge="openEnlargedPreview(selectedTagFileDetail.file_id, selectedTagFileDetail.file_name)"
+    >
+      <!-- Tags -->
+      <div class="mb-4">
+        <p class="text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">
+          Tags
+          <span class="ml-1 text-xs font-normal text-gray-400">({{ selectedTagFileDetail.tags.length }})</span>
+        </p>
+        <div v-if="selectedTagFileDetail.tags.length === 0" class="text-xs text-gray-400 italic">
+          No tags on this file yet.
+        </div>
+        <div v-else class="flex flex-wrap gap-1.5">
+          <span
+            v-for="tag in selectedTagFileDetail.tags"
+            :key="tag.id"
+            class="group inline-flex items-center gap-1 pl-2 pr-1 py-0.5 rounded-full text-xs bg-blue-100 text-blue-800 dark:bg-blue-900/30 dark:text-blue-300"
+          >
+            {{ tag.name }}
+            <button
+              @click="removeTagFromDetail(tag.id)"
+              :disabled="tagDetailBusy"
+              class="inline-flex w-4 h-4 items-center justify-center rounded-full hover:bg-blue-200 dark:hover:bg-blue-800/60 disabled:opacity-50"
+              title="Remove this tag from the file"
+            >
+              <X class="w-2.5 h-2.5" />
+            </button>
+          </span>
+        </div>
+      </div>
+
+      <template #editor>
+        <!-- Add tag — mirrors the inline control in the Tags tab -->
+        <div class="border-t border-gray-200 dark:border-gray-700 pt-4">
+          <button
+            v-if="!addingTagInDetail"
+            @click="startAddTagInDetail"
+            class="px-4 py-2 text-sm bg-blue-100 dark:bg-blue-900/30 text-blue-700 dark:text-blue-400 rounded-lg hover:bg-blue-200 dark:hover:bg-blue-900/50 flex items-center gap-2"
+          >
+            <Plus class="w-4 h-4" />
+            Add Tag
+          </button>
+          <div v-else class="flex items-center gap-2">
+            <input
+              v-model="newDetailTag"
+              @keyup.enter="addTagFromDetail"
+              @keyup.escape="addingTagInDetail = false"
+              :disabled="tagDetailBusy"
+              class="w-56 px-3 py-1.5 text-sm border border-gray-300 dark:border-gray-600 rounded-lg bg-white dark:bg-gray-700 text-gray-900 dark:text-gray-100"
+              placeholder="New tag..."
+            />
+            <button
+              @click="addTagFromDetail"
+              :disabled="!newDetailTag.trim() || tagDetailBusy"
+              class="px-3 py-1.5 text-sm bg-blue-600 text-white rounded-lg hover:bg-blue-700 disabled:opacity-50 flex items-center gap-1"
+            >
+              <Loader2 v-if="tagDetailBusy" class="w-3 h-3 animate-spin" />
+              Add
+            </button>
+            <button
+              @click="addingTagInDetail = false; newDetailTag = ''"
+              class="px-3 py-1.5 text-sm text-gray-600 dark:text-gray-400 hover:bg-gray-100 dark:hover:bg-gray-700 rounded-lg"
+            >
+              Cancel
+            </button>
+          </div>
+        </div>
+      </template>
+    </FileDetailModal>
+
+    <!-- ---------- CAPTIONS tab detail ---------- -->
+    <FileDetailModal
+      v-if="activeTab === 'captions' && selectedCaptionFileDetail"
+      :file="selectedCaptionFileDetail"
+      @close="selectedCaptionFileDetail = null"
+      @enlarge="openEnlargedPreview(selectedCaptionFileDetail.file_id, selectedCaptionFileDetail.file_name)"
+    >
+      <!-- Captions -->
+      <div class="mb-4">
+        <p class="text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">
+          Captions
+          <span class="ml-1 text-xs font-normal text-gray-400">({{ selectedCaptionFileDetail.captions.length }})</span>
+        </p>
+        <div v-if="selectedCaptionFileDetail.captions.length === 0" class="text-xs text-gray-400 italic">
+          No captions on this file yet.
+        </div>
+        <div v-else class="space-y-2">
+          <div
+            v-for="c in selectedCaptionFileDetail.captions"
+            :key="c.linkId"
+            class="group/caption p-3 bg-gray-50 dark:bg-gray-700 rounded text-sm text-gray-700 dark:text-gray-300 flex items-start gap-2"
+          >
+            <span
+              :class="c.provenance === 'ai'
+                ? 'bg-teal-100 dark:bg-teal-900/40 text-teal-700 dark:text-teal-300'
+                : 'bg-gray-200 dark:bg-gray-600 text-gray-700 dark:text-gray-300'"
+              class="flex-shrink-0 mt-0.5 px-1.5 py-0.5 rounded text-[10px] font-medium uppercase tracking-wide"
+              :title="c.provenance === 'ai' ? 'AI-generated caption' : 'Hand-written caption'"
+            >
+              {{ c.provenance === 'ai' ? 'AI' : 'Manual' }}
+            </span>
+            <p class="flex-1">{{ c.caption }}</p>
+            <span class="flex-shrink-0 text-[10px] text-gray-400" :title="`${c.usageCount} link(s) reference this caption`">
+              ×{{ c.usageCount }}
+            </span>
+            <button
+              @click="removeCaptionFromDetail(c)"
+              :disabled="captionDetailBusy"
+              class="flex-shrink-0 inline-flex w-4 h-4 items-center justify-center rounded-full text-gray-400 hover:text-red-600 hover:bg-red-50 dark:hover:bg-red-900/30 disabled:opacity-40"
+              :title="c.usageCount > 1
+                ? `Unlink from this file only — used by ${c.usageCount} links and will be kept`
+                : 'Remove this caption — not used anywhere else'"
+            >
+              <X class="w-2.5 h-2.5" />
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <template #editor>
+        <!-- Add caption — mirrors the description editor's shape -->
+        <div class="border-t border-gray-200 dark:border-gray-700 pt-4">
+          <button
+            v-if="!showCustomCaptionInput"
+            @click="showCustomCaptionInput = true"
+            class="px-4 py-2 text-sm bg-blue-100 dark:bg-blue-900/30 text-blue-700 dark:text-blue-400 rounded-lg hover:bg-blue-200 dark:hover:bg-blue-900/50 flex items-center gap-2"
+          >
+            <Plus class="w-4 h-4" />
+            Write Caption
+          </button>
+          <div v-else class="space-y-3">
+            <div>
+              <label class="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">Caption / title:</label>
+              <input
+                v-model="newCustomCaption"
+                @keyup.escape="showCustomCaptionInput = false"
+                maxlength="255"
+                placeholder="A short descriptive title (min. 3 characters)..."
+                class="w-full px-3 py-2 text-sm border border-gray-300 dark:border-gray-600 rounded-lg bg-white dark:bg-gray-800 text-gray-900 dark:text-gray-100 focus:ring-2 focus:ring-blue-500 focus:border-transparent"
               />
-              <!-- Enlarge Button Overlay -->
+              <p class="mt-1 text-xs text-gray-400">{{ newCustomCaption.trim().length }}/255</p>
+            </div>
+            <div class="flex items-center gap-2">
               <button
-                @click="openEnlargedPreview(selectedDescFileDetail.file_id, selectedDescFileDetail.file_name)"
-                class="absolute bottom-3 right-3 p-2 rounded-md bg-black/60 text-white opacity-0 group-hover:opacity-100 transition-opacity hover:bg-black/80 flex items-center gap-2"
-                title="View enlarged"
+                @click="createCustomCaption"
+                :disabled="isCreatingCaption || newCustomCaption.trim().length < 3"
+                class="px-4 py-2 text-sm bg-blue-600 text-white rounded-lg hover:bg-blue-700 disabled:opacity-50 disabled:cursor-not-allowed flex items-center gap-2"
               >
-                <ZoomIn class="w-4 h-4" />
-                <span class="text-sm">Enlarge</span>
+                <Send v-if="!isCreatingCaption" class="w-4 h-4" />
+                <Loader2 v-else class="w-4 h-4 animate-spin" />
+                {{ isCreatingCaption ? 'Creating...' : 'Create Caption' }}
+              </button>
+              <button
+                @click="showCustomCaptionInput = false; newCustomCaption = ''"
+                class="px-4 py-2 text-sm bg-gray-100 dark:bg-gray-700 text-gray-700 dark:text-gray-300 rounded-lg hover:bg-gray-200 dark:hover:bg-gray-600 flex items-center gap-2"
+              >
+                <X class="w-4 h-4" />
+                Cancel
               </button>
             </div>
-          
-            
-            <!-- Descriptions with Pin Toggle -->
-            <div v-if="selectedDescFileDetail.descriptions.length > 0" class="mb-4">
-              <p class="text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">Descriptions:</p>
-              <div class="space-y-2">
-                <div
-                  v-for="desc in selectedDescFileDetail.descriptions"
-                  :key="desc.id"
-                  class="p-3 bg-gray-50 dark:bg-gray-700 rounded text-sm text-gray-700 dark:text-gray-300 flex items-start gap-2"
-                >
-                  <button
-                    @click.stop="togglePin(desc.id, desc.pinned)"
-                    class="flex-shrink-0 mt-0.5 hover:scale-110 transition-transform"
-                    :title="desc.pinned ? 'Unpin' : 'Pin'"
-                  >
-                    <Pin v-if="desc.pinned" class="w-4 h-4 text-yellow-500 fill-yellow-500" />
-                    <PinOff v-else class="w-4 h-4 text-gray-400" />
-                  </button>
-                  <div class="flex-1">
-                    <span v-if="desc.pinned" class="inline-block px-1.5 py-0.5 text-xs font-medium text-yellow-600 dark:text-yellow-400 bg-yellow-100 dark:bg-yellow-900/30 rounded mr-2">📌 PINNED</span>
-                    <p>{{ desc.description }}</p>
-                  </div>
-                </div>
-              </div>
-            </div>
-            
-            <!-- Write Custom Description Input -->
-            <div class="border-t border-gray-200 dark:border-gray-700 pt-4">
-              <button
-                v-if="!showCustomDescriptionInput"
-                @click="showCustomDescriptionInput = true"
-                class="px-4 py-2 text-sm bg-blue-100 dark:bg-blue-900/30 text-blue-700 dark:text-blue-400 rounded-lg hover:bg-blue-200 dark:hover:bg-blue-900/50 flex items-center gap-2"
-              >
-                <Plus class="w-4 h-4" />
-                Write Custom Description
-              </button>
-              
-              <div v-else class="space-y-3">
-                <div>
-                  <label class="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">Custom Description:</label>
-                  <textarea
-                    v-model="newCustomDescription"
-                    rows="4"
-                    placeholder="Write your description here (min. 10 characters)..."
-                    class="w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-lg bg-white dark:bg-gray-800 text-gray-900 dark:text-gray-100 focus:ring-2 focus:ring-blue-500 focus:border-transparent resize-none"
-                  ></textarea>
-                </div>
-                <div class="flex items-center gap-2">
-                  <button
-                    @click="createCustomDescription"
-                    :disabled="isCreatingDescription || !newCustomDescription.trim()"
-                    class="px-4 py-2 text-sm bg-blue-600 text-white rounded-lg hover:bg-blue-700 disabled:opacity-50 disabled:cursor-not-allowed flex items-center gap-2"
-                  >
-                    <Send v-if="!isCreatingDescription" class="w-4 h-4" />
-                    <Loader2 v-else class="w-4 h-4 animate-spin" />
-                    {{ isCreatingDescription ? 'Creating...' : 'Create Description' }}
-                  </button>
-                  <button
-                    @click="cancelCustomDescription"
-                    class="px-4 py-2 text-sm bg-gray-100 dark:bg-gray-700 text-gray-700 dark:text-gray-300 rounded-lg hover:bg-gray-200 dark:hover:bg-gray-600 flex items-center gap-2"
-                  >
-                    <X class="w-4 h-4" />
-                    Cancel
-                  </button>
-                </div>
-              </div>
+          </div>
+        </div>
+      </template>
+    </FileDetailModal>
+
+    <!-- ---------- DESCRIPTIONS tab detail ---------- -->
+    <FileDetailModal
+      v-if="activeTab === 'descriptions' && selectedDescFileDetail"
+      :file="selectedDescFileDetail"
+      @close="selectedDescFileDetail = null"
+      @enlarge="openEnlargedPreview(selectedDescFileDetail.file_id, selectedDescFileDetail.file_name)"
+    >
+      <!-- Descriptions with pin toggle -->
+      <div v-if="selectedDescFileDetail.descriptions.length > 0" class="mb-4">
+        <p class="text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">
+          Descriptions
+          <span class="ml-1 text-xs font-normal text-gray-400">({{ selectedDescFileDetail.descriptions.length }})</span>
+        </p>
+        <div class="space-y-2">
+          <div
+            v-for="desc in selectedDescFileDetail.descriptions"
+            :key="desc.id"
+            class="p-3 bg-gray-50 dark:bg-gray-700 rounded text-sm text-gray-700 dark:text-gray-300 flex items-start gap-2"
+          >
+            <button
+              @click.stop="togglePin(desc.id, desc.pinned)"
+              class="flex-shrink-0 mt-0.5 hover:scale-110 transition-transform"
+              :title="desc.pinned ? 'Unpin' : 'Pin'"
+            >
+              <Pin v-if="desc.pinned" class="w-4 h-4 text-yellow-500 fill-yellow-500" />
+              <PinOff v-else class="w-4 h-4 text-gray-400" />
+            </button>
+            <div class="flex-1">
+              <span v-if="desc.pinned" class="inline-block px-1.5 py-0.5 text-xs font-medium text-yellow-600 dark:text-yellow-400 bg-yellow-100 dark:bg-yellow-900/30 rounded mr-2">📌 PINNED</span>
+              <p>{{ desc.description }}</p>
             </div>
           </div>
         </div>
       </div>
-    </Teleport>
+
+      <template #editor>
+        <div class="border-t border-gray-200 dark:border-gray-700 pt-4">
+          <button
+            v-if="!showCustomDescriptionInput"
+            @click="showCustomDescriptionInput = true"
+            class="px-4 py-2 text-sm bg-blue-100 dark:bg-blue-900/30 text-blue-700 dark:text-blue-400 rounded-lg hover:bg-blue-200 dark:hover:bg-blue-900/50 flex items-center gap-2"
+          >
+            <Plus class="w-4 h-4" />
+            Write Custom Description
+          </button>
+          <div v-else class="space-y-3">
+            <div>
+              <label class="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">Custom Description:</label>
+              <textarea
+                v-model="newCustomDescription"
+                rows="4"
+                placeholder="Write your description here (min. 10 characters)..."
+                class="w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-lg bg-white dark:bg-gray-800 text-gray-900 dark:text-gray-100 focus:ring-2 focus:ring-blue-500 focus:border-transparent resize-none"
+              ></textarea>
+            </div>
+            <div class="flex items-center gap-2">
+              <button
+                @click="createCustomDescription"
+                :disabled="isCreatingDescription || !newCustomDescription.trim()"
+                class="px-4 py-2 text-sm bg-blue-600 text-white rounded-lg hover:bg-blue-700 disabled:opacity-50 disabled:cursor-not-allowed flex items-center gap-2"
+              >
+                <Send v-if="!isCreatingDescription" class="w-4 h-4" />
+                <Loader2 v-else class="w-4 h-4 animate-spin" />
+                {{ isCreatingDescription ? 'Creating...' : 'Create Description' }}
+              </button>
+              <button
+                @click="cancelCustomDescription"
+                class="px-4 py-2 text-sm bg-gray-100 dark:bg-gray-700 text-gray-700 dark:text-gray-300 rounded-lg hover:bg-gray-200 dark:hover:bg-gray-600 flex items-center gap-2"
+              >
+                <X class="w-4 h-4" />
+                Cancel
+              </button>
+            </div>
+          </div>
+        </div>
+      </template>
+    </FileDetailModal>
 
     <!-- Image Preview Modal (Enlarged View) -->
     <ImagePreviewModal :state="previewState" :close="closePreview" :navigate="navigatePreview" />

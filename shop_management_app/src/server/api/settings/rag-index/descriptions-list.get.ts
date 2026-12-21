@@ -5,6 +5,7 @@
  */
 
 import { Pool } from 'pg'
+import { loadConfiguredFolderPrefixes } from '~/server/utils/indexFolderScope'
 
 interface DescriptionEntry {
   id: number
@@ -71,6 +72,35 @@ export default defineEventHandler(async (event) => {
     whereConditions.push(`fc.path NOT LIKE 'files_versions/%'`)
     whereConditions.push(`fc.path NOT LIKE 'files_trashbin/%'`)
     whereConditions.push(`fc.mimetype IN (SELECT id FROM oc_mimetypes WHERE mimetype LIKE 'image/%')`)
+
+    /**
+     * RESTRICT TO THE ADMIN-CONFIGURED FOLDERS (App Settings -> Browse).
+     *
+     * This endpoint previously listed every image in the instance, so the grid was
+     * filled with Nextcloud's internal avatars from appdata_<instance>/avatar/...
+     * ("avatar.png", "avatar-dark.512.png", ...) which looked like leaked data.
+     *
+     * Verified before changing: no description exists outside the configured
+     * folders, so this loses nothing real.
+     *
+     * Fails open (no path restriction) when nothing is configured, matching
+     * files-with-tags and captions-list.
+     */
+    const configuredPrefixes = await loadConfiguredFolderPrefixes()
+    if (configuredPrefixes.length > 0) {
+      // Prefixes come from our own config table, but parameterise anyway so a path
+      // containing a quote can never break out of the literal.
+      // NOTE: each prefix consumes its OWN placeholder number, so paramIndex must
+      // advance per prefix — reusing one index would bind every branch to the last
+      // prefix and silently narrow the scope to a single folder.
+      const scopePlaceholders = configuredPrefixes.map(p => {
+        const ph = `$${paramIndex}`
+        params.push(p + '/%')
+        paramIndex++
+        return ph
+      })
+      whereConditions.push(`(${scopePlaceholders.map(ph => `fc.path LIKE ${ph}`).join(' OR ')})`)
+    }
 
     const whereClause = whereConditions.length > 0 ? 'WHERE ' + whereConditions.join(' AND ') : ''
 

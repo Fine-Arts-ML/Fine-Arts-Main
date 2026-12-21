@@ -14,6 +14,7 @@ import { sql, inArray } from 'drizzle-orm'
 import { db } from '~/lib/db'
 import { captions as captionsPool, galleryImageCaptions } from '~/lib/gallery-schema'
 import { ocFilecache } from '~/lib/nextcloud-schema'
+import { loadConfiguredFolderPrefixes } from '~/server/utils/indexFolderScope'
 
 interface CaptionEntry {
   captionId: number
@@ -22,6 +23,20 @@ interface CaptionEntry {
   createdAt: string
   /** How many caption links (gallery-scoped or file-level) reference this caption */
   usageCount: number
+  /**
+   * Primary key of the SPECIFIC link row (bre_gallery_image_captions.id).
+   *
+   * Required for safe deletion: `captionId` alone identifies the caption TEXT, which
+   * may be shared by many links. Deleting by captionId would sever every connection
+   * at once, so the unlink endpoint targets this id instead.
+   */
+  linkId: number
+  /**
+   * Scope of this link: 'file' when it is a file-level default
+   * (gallery_image_id IS NULL), 'gallery' when attached to a gallery image.
+   */
+  scope: 'file' | 'gallery'
+  galleryImageId: number | null
 }
 
 interface CaptionItem {
@@ -63,6 +78,25 @@ export default defineEventHandler(async (event) => {
     `
 
     conditions.push(IMAGE_FILE_SCOPE)
+
+    /**
+     * RESTRICT TO THE ADMIN-CONFIGURED FOLDERS (App Settings -> Browse).
+     *
+     * Without this the tab listed every image in the whole Nextcloud instance,
+     * including the user avatars in appdata_<instance>/avatar/... — those are real
+     * image rows, so they sorted into the grid as "avatar.png", "avatar-dark.512.png"
+     * etc. and looked like corrupted data.
+     *
+     * Fails open (no path restriction) when nothing is configured, matching
+     * files-with-tags so an unconfigured instance still works.
+     */
+    const configuredPrefixes = await loadConfiguredFolderPrefixes()
+    if (configuredPrefixes.length > 0) {
+      conditions.push(sql`(${sql.join(
+        configuredPrefixes.map(p => sql`fc.path LIKE ${p + '/%'}`),
+        sql` OR `,
+      )})`)
+    }
     if (search) {
       conditions.push(sql`(
         fc.name ILIKE ${'%' + search + '%'}
@@ -125,7 +159,12 @@ export default defineEventHandler(async (event) => {
               'captionId', c.caption_id,
               'caption', c.caption,
               'provenance', c.provenance,
-              'createdAt', TO_CHAR(c.created_at, 'YYYY-MM-DD"T"HH24:MI:SS')
+              'createdAt', TO_CHAR(c.created_at, 'YYYY-MM-DD"T"HH24:MI:SS'),
+              -- linkId scopes a delete to THIS link only; without it the UI could
+              -- only address the shared caption text, not one connection.
+              'linkId', j.id,
+              'scope', CASE WHEN j.gallery_image_id IS NULL THEN 'file' ELSE 'gallery' END,
+              'galleryImageId', j.gallery_image_id
             ) ORDER BY c.provenance ASC, c.caption_id ASC
           ) FILTER (WHERE c.caption_id IS NOT NULL),
           '[]'
@@ -174,6 +213,10 @@ export default defineEventHandler(async (event) => {
         createdAt: c.createdAt,
         // usage is appended below via a cast to keep the interface tidy
         usageCount: usageMap.get(Number(c.captionId)) ?? 0,
+        // Identity of THIS link, so a delete severs exactly one connection.
+        linkId: Number(c.linkId),
+        scope: c.scope === 'gallery' ? 'gallery' : 'file',
+        galleryImageId: c.galleryImageId === null ? null : Number(c.galleryImageId),
       })),
     }))
 

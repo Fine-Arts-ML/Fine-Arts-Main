@@ -15,50 +15,10 @@ import { sql, inArray } from 'drizzle-orm'
 import { db } from '~/lib/db'
 import { captions as captionsPool, galleryImageCaptions } from '~/lib/gallery-schema'
 import { ocFilecache, ocSystemtag, ocSystemtagObjectMapping, breDescriptions } from '~/lib/nextcloud-schema'
-
-/**
- * Read the admin-configured folders (App Settings -> Browse) and convert each
- * FRONTEND path to the INTERNAL oc_filecache.path convention.
- *
- *   /Tom/Bre/Artwork  ->  files/Bre/Artwork
- *
- * The leading /{userId} segment is replaced by 'files', matching
- * convertToFrontendPath() in server/utils/directoryScanner.ts.
- *
- * Returns [] when nothing is configured, so the caller can fail open.
- */
-async function loadConfiguredFolderPrefixes(): Promise<string[]> {
-  try {
-    const result = await db.execute(sql`
-      SELECT config_value FROM bre_index_config WHERE config_key = 'selected_index_path' LIMIT 1
-    `)
-    const raw = (result as any).rows?.[0]?.config_value
-    if (!raw) return []
-
-    // drizzle/pg may hand back a parsed object or a JSON string depending on driver path
-    const config = typeof raw === 'string' ? JSON.parse(raw) : raw
-    const folders: Array<{ path?: string }> = Array.isArray(config?.folders) ? config.folders : []
-
-    const prefixes: string[] = []
-    for (const folder of folders) {
-      const frontendPath = (folder?.path || '').trim()
-      if (!frontendPath) continue
-
-      const parts = frontendPath.split('/').filter(Boolean)
-      if (parts.length === 0) continue
-
-      // Drop the leading userId segment, then rebuild under 'files'
-      const subPath = parts.slice(1).join('/')
-      prefixes.push(subPath ? `files/${subPath}` : 'files')
-    }
-
-    // De-duplicate in case two folders normalise to the same prefix
-    return Array.from(new Set(prefixes))
-  } catch (error) {
-    console.warn('[files-with-tags] Could not read configured folders; listing all pictures:', error)
-    return []
-  }
-}
+// Shared with captions-list and descriptions-list so all three tabs scope to the
+// same folders. This endpoint originally owned a private copy of the resolver; the
+// other two did not have it, which is why they leaked appdata avatars.
+import { loadConfiguredFolderPrefixes } from '~/server/utils/indexFolderScope'
 
 export default defineEventHandler(async (event) => {
   const user = (event as any).context?.user
@@ -68,7 +28,7 @@ export default defineEventHandler(async (event) => {
 
   const query = getQuery(event)
   const search = ((query.search as string) || '').trim()
-  const filter = (query.filter as string) || 'all'   // all | tagged | untagged | has_caption | no_caption | has_desc | no_desc
+  const filter = (query.filter as string) || 'all'   // all | tagged | untagged
   const limit = Math.min(parseInt(query.limit as string) || 50, 200)
   const offset = parseInt(query.offset as string) || 0
 
@@ -101,15 +61,12 @@ export default defineEventHandler(async (event) => {
   const configuredPrefixes = await loadConfiguredFolderPrefixes()
   const hasFolderScope = configuredPrefixes.length > 0
 
-  // EXISTS subqueries keep the row count at one-per-file and avoid fan-out.
+  // EXISTS subquery keeps the row count at one-per-file and avoids fan-out.
+  // Caption/description coverage is still reported per row below (see caption_count
+  // and has_description), it just is no longer filterable here — that belongs to the
+  // Captions and Descriptions tabs.
   const hasTag = sql`EXISTS (
     SELECT 1 FROM oc_systemtag_object_mapping m WHERE m.objectid::text = ${ocFilecache.fileid}::text
-  )`
-  const hasCaption = sql`EXISTS (
-    SELECT 1 FROM bre_gallery_image_captions j WHERE j.file_id = ${ocFilecache.fileid}
-  )`
-  const hasDescription = sql`EXISTS (
-    SELECT 1 FROM bre_descriptions d WHERE d.file_id = ${ocFilecache.fileid}::text
   )`
 
   const conditions = [isImage]
@@ -127,13 +84,14 @@ export default defineEventHandler(async (event) => {
     conditions.push(sql`${ocFilecache.name} ILIKE ${'%' + search + '%'}`)
   }
 
+  // Tags-only filters. The caption/description branches were removed because this
+  // endpoint backs the TAGS tab, and filtering it by caption/description coverage
+  // duplicated the Descriptions and Captions tabs. The per-row badges below still
+  // SHOW caption/description coverage, which is the useful part here.
   switch (filter) {
-    case 'tagged':     conditions.push(hasTag); break
-    case 'untagged':   conditions.push(sql`NOT ${hasTag}`); break
-    case 'has_caption':      conditions.push(hasCaption); break
-    case 'no_caption':       conditions.push(sql`NOT ${hasCaption}`); break
-    case 'has_desc':         conditions.push(hasDescription); break
-    case 'no_desc':          conditions.push(sql`NOT ${hasDescription}`); break
+    case 'tagged':   conditions.push(hasTag); break
+    case 'untagged': conditions.push(sql`NOT ${hasTag}`); break
+    // 'all' and anything unrecognised fall through with no extra predicate.
   }
 
   const whereClause = conditions.length > 0
