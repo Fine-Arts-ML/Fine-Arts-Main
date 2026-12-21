@@ -142,20 +142,27 @@ export default defineEventHandler(async (event) => {
 
   try {
     // 1. Total matching files (for pagination)
+    //
+    // NOTE: `oc_filecache` must NOT be aliased here. The ${whereClause} fragment is
+    // built from drizzle column objects (${ocFilecache.name} etc.), which always emit
+    // the FULLY QUALIFIED name "oc_filecache"."name". Aliasing the table as `fc`
+    // therefore makes Postgres reject the query with:
+    //     invalid reference to FROM-clause entry for table "oc_filecache"
+    // Verified against the live database via scripts/probe-files-with-tags.mjs.
     const countResult = await db.execute(sql`
-      SELECT COUNT(*)::int AS count FROM oc_filecache fc WHERE ${whereClause}
+      SELECT COUNT(*)::int AS count FROM oc_filecache WHERE ${whereClause}
     `)
     const total = parseInt((countResult as any).rows?.[0]?.count ?? '0')
 
-    // 2. The page of files
+    // 2. The page of files (same unaliased-FROM rule as above)
     const pageResult = await db.execute(sql`
       SELECT
-        fc.fileid::text AS file_id,
-        fc.name AS file_name,
-        fc.path AS file_path
-      FROM oc_filecache fc
+        fileid::text AS file_id,
+        name AS file_name,
+        path AS file_path
+      FROM oc_filecache
       WHERE ${whereClause}
-      ORDER BY fc.name
+      ORDER BY name
       LIMIT ${limit} OFFSET ${offset}
     `)
 
