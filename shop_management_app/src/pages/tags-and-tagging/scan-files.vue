@@ -5,8 +5,8 @@ import { useTagPipeline } from '~/composables/useTagPipeline'
 import FileBrowserTree from '~/components/FileBrowserTree.vue'
 import type { FileFilter as TreeFileFilter } from '~/components/FileBrowserTree.vue'
 import {
-  FileText, Image as ImageIcon,
-  CheckSquare, Square, CheckCircle, Filter,
+  Image as ImageIcon,
+  CheckSquare, Square, CheckCircle, Filter, FileSearch,
 } from 'lucide-vue-next'
 
 const { isAdmin, isAuthenticated } = useAuth()
@@ -136,19 +136,20 @@ async function handleProceed() {
 </script>
 
 <template>
-  <div class="space-y-6 flex flex-col h-full">
+  <!-- p-6 matches the other pages and App Settings; the header is the shared
+       PageHeader so all four pages titrate identically. h-full + min-h-0 keep the
+       tree's internal scrolling intact now that padding is added around it. -->
+  <div class="p-6 space-y-6 flex flex-col h-full">
+    <!-- Page header — shared component, matches App Settings + DESIGN_PLAN §4.2 -->
+    <PageHeader
+      title="Scan Files"
+      description="Choose folders and files from the tree below. Only folders configured by your administrator are available."
+      :icon="FileSearch"
+      class="flex-shrink-0"
+    />
+
     <!-- File Browser Tree -->
     <div class="bg-white dark:bg-gray-800 rounded-lg border border-gray-200 dark:border-gray-700 overflow-hidden flex flex-col flex-1 min-h-0">
-      <div class="p-4 border-b border-gray-200 dark:border-gray-700 bg-gray-50 dark:bg-gray-800/50 flex-shrink-0">
-        <h3 class="text-sm font-semibold text-gray-700 dark:text-gray-300 flex items-center gap-2">
-          <FileText class="w-4 h-4" />
-          Select Folders to Scan
-        </h3>
-        <p class="text-xs text-gray-500 dark:text-gray-400 mt-1">
-          Choose folders and files from the tree below. Only folders configured by your administrator are available.
-        </p>
-      </div>
-
       <div class="p-4 flex-1 min-h-0">
         <FileBrowserTree
           :accessible-folders="[]"

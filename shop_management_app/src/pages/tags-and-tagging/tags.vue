@@ -710,7 +710,14 @@ watch(selectedFilesList, () => {
 </script>
 
 <template>
-  <div class="space-y-6">
+  <div class="p-6 space-y-6">
+    <!-- Page header — shared component, matches App Settings + DESIGN_PLAN §4.2 -->
+    <PageHeader
+      title="Tags & Descriptions Generator"
+      description="Select the pictures to process, then generate tags, descriptions and captions."
+      :icon="Settings2"
+    />
+
     <!-- Settings Panel -->
     <div class="bg-white dark:bg-gray-800 rounded-lg border border-gray-200 dark:border-gray-700 overflow-hidden">
       <button @click="tagSettingsExpanded = !tagSettingsExpanded" class="w-full p-4 flex items-center justify-between bg-gradient-to-r from-purple-900/30 to-blue-900/20 dark:from-purple-900/40 dark:to-blue-900/30 hover:from-purple-900/40 hover:to-blue-900/30 transition-colors">

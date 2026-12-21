@@ -22,6 +22,7 @@ import {
   SquareCheck,
   ChevronUp,
   ChevronDown,
+  ClipboardCheck,
 } from 'lucide-vue-next'
 
 const { isAdmin } = useAuth()
@@ -579,15 +580,13 @@ onMounted(() => {
 </script>
 
 <template>
-  <div class="space-y-6">
-    <!-- Header -->
-    <div class="flex items-center justify-between">
-      <div>
-        <h1 class="text-2xl font-bold text-gray-900 dark:text-gray-100">Review Data</h1>
-      </div>
-      <div class="flex items-center gap-2">
-      </div>
-    </div>
+  <div class="p-6 space-y-6">
+    <!-- Page header — shared component, matches App Settings + DESIGN_PLAN §4.2 -->
+    <PageHeader
+      title="Review Data"
+      description="Review AI-generated tags, descriptions and captions before pushing them to the database."
+      :icon="ClipboardCheck"
+    />
 
     <!-- Message Banner -->
     <div
