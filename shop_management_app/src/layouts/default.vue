@@ -522,7 +522,7 @@ async function handleLogout() {
                     inactive-class="text-gray-600 dark:text-gray-400 hover:bg-gray-50 dark:hover:bg-gray-700/50"
                   >
                     <Brain class="w-4 h-4 opacity-80" />
-                    <span class="text-sm font-normal">RAG Search</span>
+                    <span class="text-sm font-normal">RAG & Search</span>
                   </NuxtLink>
                 </li>
                 <li>

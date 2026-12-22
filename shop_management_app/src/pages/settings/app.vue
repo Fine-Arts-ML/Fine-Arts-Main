@@ -25,7 +25,7 @@ const subMenus = [
     icon: Server,
   },
   {
-    label: 'RAG Search',
+    label: 'RAG & Search',
     to: '/settings/app/rag',
     icon: Brain,
   },

@@ -1,8 +1,8 @@
 <script setup lang="ts">
-import { ref, onMounted } from 'vue'
+import { ref, onMounted, computed } from 'vue'
 import { useRAGSettings } from '~/composables/useRAGSettings'
 import { useAuth } from '~/composables/useAuth'
-import { Cpu, HardDrive, Zap, Loader2, AlertCircle, RefreshCw, Download, Database, Lock, Settings2 } from 'lucide-vue-next'
+import { Cpu, HardDrive, Zap, Loader2, AlertCircle, RefreshCw, Download, Database, Lock, Settings2, Fingerprint } from 'lucide-vue-next'
 
 const { isAdmin, isAuthenticated } = useAuth()
 const {
@@ -27,6 +27,79 @@ const showReindexConfirm = ref(false)
 const showDownloadConfirm = ref(false)
 const downloadingModel = ref<string | null>(null)
 const reindexing = ref(false)
+
+// ─── Reverse-image-search hash coverage ─────────────────────────────────────
+// Reverse image search only matches files that already have perceptual hashes in
+// bre_hashes. That table used to drift out of step with the folder scope, leaving
+// files silently unsearchable — so coverage is surfaced here rather than
+// discovered by an operator wondering why a search missed.
+interface HashCoverage {
+  configured: boolean
+  inScope: number
+  hashed: number
+  failed: number
+  missing: number
+  coveragePercent: number
+  needsAttention: boolean
+}
+
+const hashCoverage = ref<HashCoverage | null>(null)
+const coverageLoading = ref(false)
+const hashSyncing = ref(false)
+const hashSyncResult = ref<{ updated: number; inserted: number; pruned: number; failed: number; hasMore: boolean } | null>(null)
+const coverageError = ref<string | null>(null)
+
+const coverageNeedsAttention = computed(() => hashCoverage.value?.needsAttention ?? false)
+
+async function loadHashCoverage() {
+  coverageLoading.value = true
+  coverageError.value = null
+  try {
+    hashCoverage.value = await $fetch<HashCoverage>('/api/settings/rag-index/hash-coverage')
+  } catch (e: any) {
+    coverageError.value = e?.data?.message || e?.message || 'Could not load hash coverage'
+  } finally {
+    coverageLoading.value = false
+  }
+}
+
+/**
+ * Run one sync batch. The endpoint is chunked (default 25 files per call) because
+ * hashing large originals is slow and memory-bound; `hasMore` tells the caller
+ * whether another batch is needed.
+ */
+async function handleSyncHashes() {
+  hashSyncing.value = true
+  hashSyncResult.value = null
+  try {
+    const res = await $fetch<{
+      processed: number
+      inserted: string[]
+      updated: string[]
+      pruned: number
+      failed: Array<{ file_id: string; file_name: string; reason: string }>
+      hasMore: boolean
+    }>('/api/settings/rag-index/sync-hashes', {
+      method: 'POST',
+      body: { limit: 25 },
+    })
+
+    hashSyncResult.value = {
+      updated: res.updated.length,
+      inserted: res.inserted.length,
+      pruned: res.pruned,
+      failed: res.failed.length,
+      hasMore: res.hasMore,
+    }
+
+    // Refresh the counts so the badge reflects what just happened.
+    await loadHashCoverage()
+  } catch (e: any) {
+    coverageError.value = e?.data?.message || e?.message || 'Hash sync failed'
+  } finally {
+    hashSyncing.value = false
+  }
+}
 
 /**
  * Handle model download with confirmation.
@@ -61,6 +134,8 @@ async function handleRebuildIndex() {
 onMounted(() => {
   // Load RAG settings
   loadSettings()
+  // Coverage is a cheap COUNT — safe to fetch on page load.
+  loadHashCoverage()
 })
 
 definePageMeta({
@@ -245,6 +320,95 @@ useHead({
               <Loader2 v-else class="w-3 h-3 animate-spin" />
               {{ downloadingModel ? 'Downloading...' : 'Download Qwen3-0.6B' }}
             </button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Reverse Image Search: Hash Coverage -->
+      <div class="mt-4 p-3 bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800 rounded-lg text-sm">
+        <div class="flex items-start gap-3">
+          <Fingerprint class="w-5 h-5 text-emerald-600 dark:text-emerald-400 mt-0.5 flex-shrink-0" />
+          <div class="flex-1">
+            <div class="flex items-center justify-between gap-2">
+              <h4 class="font-medium text-emerald-900 dark:text-emerald-200">Reverse Image Search Coverage</h4>
+
+              <button
+                @click="loadHashCoverage"
+                :disabled="coverageLoading || hashSyncing"
+                class="p-1 text-emerald-600 dark:text-emerald-400 hover:text-emerald-800 dark:hover:text-emerald-200 rounded transition-colors disabled:opacity-50"
+                title="Refresh coverage"
+              >
+                <Loader2 v-if="coverageLoading" class="w-3.5 h-3.5 animate-spin" />
+                <RefreshCw v-else class="w-3.5 h-3.5" />
+              </button>
+
+              
+            </div>
+            <p class="text-xs text-emerald-700 dark:text-emerald-300 mt-1 mb-3">
+              Reverse image search can only match files that already have perceptual hashes.
+              Coverage shows how many files in the configured folders are searchable.
+            </p>
+
+
+
+            <!-- Counts -->
+            <div v-if="hashCoverage && hashCoverage.configured" class="grid grid-cols-4 gap-2 mb-3 text-center">
+              <div class="bg-white dark:bg-gray-800 rounded px-2 py-1.5">
+                <div class="text-base font-semibold text-gray-900 dark:text-gray-100">{{ hashCoverage.inScope }}</div>
+                <div class="text-[10px] text-gray-500 dark:text-gray-400 uppercase">In scope</div>
+              </div>
+              <div class="bg-white dark:bg-gray-800 rounded px-2 py-1.5">
+                <div class="text-base font-semibold text-emerald-700 dark:text-emerald-400">{{ hashCoverage.hashed }}</div>
+                <div class="text-[10px] text-gray-500 dark:text-gray-400 uppercase">Hashed</div>
+              </div>
+              <div class="bg-white dark:bg-gray-800 rounded px-2 py-1.5">
+                <div class="text-base font-semibold text-amber-700 dark:text-amber-400">{{ hashCoverage.missing }}</div>
+                <div class="text-[10px] text-gray-500 dark:text-gray-400 uppercase">Missing</div>
+              </div>
+              <div class="bg-white dark:bg-gray-800 rounded px-2 py-1.5">
+                <div class="text-base font-semibold text-red-700 dark:text-red-400">{{ hashCoverage.failed }}</div>
+                <div class="text-[10px] text-gray-500 dark:text-gray-400 uppercase">Failed</div>
+              </div>
+            </div>
+
+            <div v-else-if="hashCoverage && !hashCoverage.configured" class="mb-3 text-xs text-amber-800 dark:text-amber-300">
+              No folders configured in
+              <NuxtLink to="/settings/app/browse" class="underline">App Settings → Browse</NuxtLink>.
+              Coverage cannot be computed until at least one folder is selected.
+            </div>
+
+            <p v-if="hashCoverage?.configured" class="text-xs text-emerald-800 dark:text-emerald-300 mb-3">
+              {{ hashCoverage.coveragePercent }}% of in-scope files are searchable.
+            </p>
+            <!-- Warning banner: only when something actually needs attention -->
+            <div
+              v-if="coverageNeedsAttention"
+              class="mb-3 px-3 py-2 bg-amber-100 dark:bg-amber-900/40 border border-amber-300 dark:border-amber-700 rounded text-xs text-amber-900 dark:text-amber-200"
+            >
+              <strong>{{ hashCoverage?.missing ?? 0 }}</strong> file(s) have never been hashed and
+              <strong>{{ hashCoverage?.failed ?? 0 }}</strong> failed. They will not appear in reverse
+              image search until synced.
+            </div>
+            <div class="flex items-center gap-2">
+              <button
+                @click="handleSyncHashes"
+                :disabled="hashSyncing || coverageLoading || (hashCoverage ? !hashCoverage.configured : false)"
+                class="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-medium rounded transition-colors disabled:opacity-50 flex items-center gap-2"
+              >
+                <Fingerprint v-if="!hashSyncing" class="w-3 h-3" />
+                <Loader2 v-else class="w-3 h-3 animate-spin" />
+                {{ hashSyncing ? 'Syncing…' : 'Sync Hashes' }}
+              </button>
+
+              <span v-if="hashSyncResult" class="text-xs text-emerald-800 dark:text-emerald-300">
+                {{ hashSyncResult.inserted }} new, {{ hashSyncResult.updated }} updated,
+                {{ hashSyncResult.pruned }} pruned<template v-if="hashSyncResult.failed">,
+                {{ hashSyncResult.failed }} failed</template>
+                <template v-if="hashSyncResult.hasMore"> — more available, run again</template>
+              </span>
+            </div>
+
+            <p v-if="coverageError" class="mt-2 text-xs text-red-700 dark:text-red-400">{{ coverageError }}</p>
           </div>
         </div>
       </div>

@@ -79,6 +79,18 @@ services:
     environment:
       - HOST=0.0.0.0
       - PORT=8078
+    # Bounded on purpose (added 2026-12-22).
+    #
+    # This service decodes very large originals — the corpus contains a 237 MP
+    # (18898x12558) TIFF. The primary decoder (pyvips/libvips) streams and peaks
+    # in the tens of MB, but the Pillow FALLBACK decodes the full raster: measured
+    # at 1901 MB for that file.
+    #
+    # 4g leaves headroom above the measured 1901 MB (roughly 480 MP of coverage at
+    # ~8 bytes/megapixel) while guaranteeing that a runaway is OOM-killed by the
+    # cgroup instead of competing with the app and the database for host memory.
+    # There was previously NO limit at all.
+    mem_limit: 4g
     restart: unless-stopped
     healthcheck:
       test: ["CMD", "curl", "-f", "http://localhost:8078/health"]
@@ -95,6 +107,40 @@ services:
         while true; do
           curl -sf -X POST http://app:3000/api/captions/cleanup || true
           sleep 86400
+        done
+      "
+    depends_on:
+      - app
+    restart: unless-stopped
+
+  # Keeps reverse image search working as artwork is added (added 2026-12-22).
+  #
+  # Reverse image search matches against pre-computed perceptual hashes in
+  # bre_hashes. Nothing used to keep that table in step with the folder scope, so
+  # newly uploaded files were silently unsearchable.
+  #
+  # Each call processes one CHUNK (the endpoint is chunked and reports `hasMore`),
+  # so a large backlog drains over successive runs instead of one long request.
+  #
+  # 21600s = every 6 hours. The manual "Sync Hashes" button in App Settings → RAG
+  # remains available at any time.
+  #
+  # WHY alpine/curl AND NOT `image: postgres:17` LIKE caption-cleanup USES:
+  # caption-cleanup runs `apk add --no-cache curl`, which is an ALPINE package
+  # manager. The official postgres:17 image is DEBIAN (verified: /etc/os-release
+  # reports "Debian GNU/Linux 13 (trixie)", `apk` is absent, and curl is not
+  # preinstalled) — so that container's curl never installs and its loop silently
+  # does nothing. This service uses alpine so `apk` actually exists.
+  hash-sync:
+    image: alpine:3.20
+    command: >
+      sh -c "
+        apk add --no-cache curl
+        while true; do
+          curl -sf -X POST http://app:3000/api/settings/rag-index/sync-hashes \
+            -H 'Content-Type: application/json' \
+            -d '{\"limit\": 25}' || true
+          sleep 21600
         done
       "
     depends_on:

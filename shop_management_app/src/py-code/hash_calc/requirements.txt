@@ -4,3 +4,10 @@ fastapi>=0.115.0
 uvicorn>=0.30.0
 pydantic>=2.0.0
 python-dotenv>=1.0.0
+
+# Streaming decoder for large originals. Installed FIRST-try; Pillow remains the
+# fallback for files libvips refuses to decode (see hashing.py).
+# NOTE: the system library libvips-tools must also be present in the image —
+# libvips42 alone ships no TIFF loader. See Dockerfile.
+pyvips>=2.2.0
+======= REPLACE

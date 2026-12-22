@@ -47,8 +47,10 @@ class HashResponse(BaseModel):
     ahash: str
     phash: str
     timestamp: str
-
-
+    # Which decoder produced these. "pyvips" is the fast/low-memory path;
+    # "pillow" means libvips refused the file and the expensive fallback ran.
+    # Useful for spotting files that need attention.
+    decoder: Optional[str] = None
 class HealthResponse(BaseModel):
     """Health check response."""
     status: str
@@ -68,6 +70,19 @@ config = HashCalcConfig()
 start_time = time.time()
 
 # ─── Hash Calculation Logic ─────────────────────────────────────────────────
+#
+# DELEGATED to hashing.py (added 2026-12-22). That module implements a
+# pyvips-first, Pillow-fallback decoder chain. The previous inline version did:
+#
+#     Image.open(BytesIO(image_bytes)).convert('RGB').resize((1080, 1080))
+#
+# which buffers the whole image in memory and then decodes the FULL raster before
+# resizing — fatal for the high-DPI artwork in this corpus (a 237 MP file decodes
+# to gigabytes). See plans/hash-backfill-and-sync.md §6A/§6C for the measurements.
+#
+# calculate_hashes() is kept as a thin wrapper so any existing caller keeps
+# working; new code should use hashing.hash_from_bytes() directly, which also
+# reports WHICH decoder succeeded and WHY a failure happened.
 
 def calculate_hashes(image_bytes: bytes) -> dict:
     """
@@ -78,19 +93,25 @@ def calculate_hashes(image_bytes: bytes) -> dict:
         image_bytes: Raw image bytes
 
     Returns:
-        dict with whash, ahash, and phash strings
-    """
-    from PIL import Image
-    import imagehash
-    from io import BytesIO
+        dict with whash, ahash, phash, decoder and error.
 
-    img = Image.open(BytesIO(image_bytes)).convert('RGB')
-    img = img.resize((1080, 1080))
+    Raises:
+        ValueError: if no decoder could read the image. The message carries both
+            decoders' errors, which is what an operator needs to see.
+    """
+    from .hashing import hash_from_bytes
+
+    result = hash_from_bytes(image_bytes)
+
+    if not result.ok:
+        raise ValueError(result.error or "hashing failed for an unknown reason")
 
     return {
-        "whash": str(imagehash.whash(img)),
-        "ahash": str(imagehash.average_hash(img)),
-        "phash": str(imagehash.phash(img)),
+        "whash": result.whash,
+        "ahash": result.ahash,
+        "phash": result.phash,
+        "decoder": result.decoder,
+        "error": result.error,
     }
 
 
@@ -128,15 +149,24 @@ app.add_middleware(
 async def health_check():
     """Health check endpoint."""
     uptime = time.time() - start_time
+    # Report every decoder, not just Pillow. pyvips is the PRIMARY path, so a
+    # missing libvips is a real problem worth surfacing here rather than
+    # discovering on the first sync run.
+    deps: dict = {}
     try:
         import PIL
         import imagehash
-        deps = {
-            "Pillow": PIL.__version__,
-            "imagehash": imagehash.__version__,
-        }
+        deps["Pillow"] = PIL.__version__
+        deps["imagehash"] = imagehash.__version__
     except ImportError as e:
-        deps = {"error": str(e)}
+        deps["error"] = str(e)
+
+    try:
+        import pyvips
+        deps["pyvips"] = pyvips.__version__
+        deps["libvips"] = ".".join(str(pyvips.version(f)) for f in (0, 1, 2))
+    except ImportError:
+        deps["pyvips"] = "MISSING — large files will fall back to Pillow"
 
     return HealthResponse(
         status="healthy",
@@ -170,10 +200,15 @@ async def calculate_hash_endpoint(request: HashRequest):
         if not image_bytes:
             raise HTTPException(status_code=400, detail="Image data is empty")
 
-        # Calculate hashes
+        # Calculate hashes. calculate_hashes() now delegates to hashing.py, which
+        # tries pyvips first and falls back to Pillow. It raises ValueError with a
+        # combined message when NEITHER decoder can read the image.
         logger.info(f"Calculating hashes for image: {len(image_bytes)} bytes")
         result = calculate_hashes(image_bytes)
-        logger.info(f"Hash calculation complete: whash={result['whash']}, ahash={result['ahash']}, phash={result['phash']}")
+        logger.info(
+            f"Hash calculation complete via {result.get('decoder')}: "
+            f"whash={result['whash']}, ahash={result['ahash']}, phash={result['phash']}"
+        )
 
         from datetime import datetime, timezone
         timestamp = datetime.now(timezone.utc).isoformat()
@@ -182,7 +217,8 @@ async def calculate_hash_endpoint(request: HashRequest):
             whash=result["whash"],
             ahash=result["ahash"],
             phash=result["phash"],
-            timestamp=timestamp
+            timestamp=timestamp,
+            decoder=result.get("decoder"),
         )
 
     except ImportError as e:
