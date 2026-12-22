@@ -24,6 +24,15 @@ const { open: openPreview, close: closePreview, navigate: navigatePreview, state
 // able to see them without leaving the page. Nothing is editable from here.
 const metadataModalFile = ref<{ fileId: number; filename: string; previewUrl: string } | null>(null)
 
+// The full-screen viewer layers ON TOP of the details modal (z-[100] vs z-50) and both
+// listen for Escape, so the details modal must stand down while the viewer is open.
+//
+// NOTE: `previewState` is a `reactive()` OBJECT, not a ref — see useImagePreview().
+// Reading `previewState.value.isOpen` therefore yields `undefined` forever, which left
+// the details modal permanently "escape-disabled": the first click appeared to do
+// nothing and only a second click opened it. Always read `.isOpen` directly.
+const isPreviewOpen = computed(() => previewState.isOpen)
+
 function openFileMetadata(fileId: number, filename: string) {
   metadataModalFile.value = {
     fileId,
@@ -193,8 +202,15 @@ function getPreviewUrl(fileId: number, size: number = 540): string {
   return `/api/files/preview-proxy/${fileId}?x=${size}&y=${size}`
 }
 
+/**
+ * Enlarged preview for the detail modal / full-screen viewer.
+ *
+ * 1920 rather than 1080: the modal is near-fullscreen and the artwork is the product,
+ * so a 1080px render gets upscaled on anything larger than a 1080p display. The proxy
+ * caches per size, so this is one render per file, not one per open.
+ */
 function getEnlargedPreviewUrl(fileId: number): string {
-  return `/api/files/preview-proxy/${fileId}?x=1080&y=1080`
+  return `/api/files/preview-proxy/${fileId}?x=1920&y=1920`
 }
 
 /**
@@ -1309,6 +1325,7 @@ useHead({ title: 'Files - Art Management' })
       :file-id="metadataModalFile.fileId"
       :file-name="metadataModalFile.filename"
       :preview-url="metadataModalFile.previewUrl"
+      :escape-disabled="isPreviewOpen"
       @close="closeFileMetadata"
       @enlarge="openPreviewModalFullscreen(metadataModalFile.fileId, metadataModalFile.filename)"
     />

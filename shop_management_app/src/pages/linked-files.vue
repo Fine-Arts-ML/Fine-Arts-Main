@@ -86,7 +86,9 @@ function openFileMetadata(file: LinkedFileResult) {
   metadataModalFile.value = {
     fileId,
     filename: file.filename,
-    previewUrl: `/api/files/preview-proxy/${fileId}?x=1080&y=1080`,
+    // 1920 to match files.vue: the modal is near-fullscreen and the artwork is the
+    // product, so a 1080px render would be upscaled on larger displays.
+    previewUrl: `/api/files/preview-proxy/${fileId}?x=1920&y=1920`,
   }
 }
 
