@@ -18,6 +18,11 @@ services:
       - NC_ACC=${NC_ACC}
       - NC_PASS=${NC_PASS}
       - NC_HOST=${NC_HOST}
+      # The Nextcloud PORT was previously NOT passed through, so every endpoint fell
+      # back to its hardcoded default of 8080. That happens to be correct for this
+      # deployment, but it means changing the port in .env silently had no effect.
+      # Pass it explicitly so .env is the single source of truth.
+      - NC_PORT=${NC_PORT:-8080}
       - RAG_SERVICE_URL=http://rag-search:8079
       - HASH_SERVICE_URL=http://hash-calc:8078
       # Session encryption secret (nuxt-auth-utils). REQUIRED — the app refuses
@@ -79,6 +84,12 @@ services:
     environment:
       - HOST=0.0.0.0
       - PORT=8078
+      # Where rendered preview thumbnails are cached. Persisted on a named volume
+      # so the cache survives container restarts and rebuilds — rendering a large
+      # TIFF is expensive enough that losing it on every deploy would be wasteful.
+      - RENDER_CACHE_DIR=/app/render-cache
+    volumes:
+      - hash-render-cache:/app/render-cache
     # Bounded on purpose (added 2026-12-22).
     #
     # This service decodes very large originals — the corpus contains a 237 MP
@@ -149,3 +160,6 @@ services:
 
 volumes:
   app-data:
+  # Rendered preview thumbnails for files Nextcloud cannot preview itself.
+  # Roughly 50 KB per file — about 80 MB for the whole corpus.
+  hash-render-cache:

@@ -1,7 +1,21 @@
-"""FastAPI application for Hash Calculation microservice.
+"""FastAPI application for the Hash Calculation + Preview Rendering microservice.
 
-Provides perceptual hash calculation for reverse image search.
-Receives base64-encoded images and returns whash, ahash, and phash values.
+Two responsibilities, both about large image files:
+
+  1. Perceptual hash calculation for reverse image search
+     POST /api/v1/hash/calculate
+
+  2. Downscaled JPEG rendering for files Nextcloud cannot preview itself
+     POST /api/v1/image/render
+
+The second was added 2026-12-22. Nextcloud's /core/preview returns 404 for some
+genuine images (measured on the live instance for several .tiff files), which left
+blank tiles throughout the app and broke the AI generator pipeline on the same files.
+The original is always reachable over WebDAV, so the app fetches it and asks this
+service to render a thumbnail.
+
+Both share one decoder chain (pyvips first, Pillow fallback) because both face the
+same problem: a 237 MP original cannot be decoded into memory naively.
 
 Modeled after the existing rag_search service pattern.
 """
@@ -16,6 +30,7 @@ from dotenv import load_dotenv
 
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import Response
 from pydantic import BaseModel, Field
 
 # Load environment variables from .env file
@@ -239,6 +254,121 @@ async def calculate_hash_endpoint(request: HashRequest):
             status_code=500,
             detail=f"Hash calculation failed: {str(e)}"
         )
+
+
+# ─── Preview Rendering ───────────────────────────────────────────────────────
+
+class RenderRequest(BaseModel):
+    """
+    Request body for preview rendering.
+
+    TWO MUTUALLY EXCLUSIVE SOURCE MODES:
+
+      - `url`   — this service streams the file itself. PREFERRED for large files.
+      - `image` — base64-encoded bytes, for callers that already hold the data.
+
+    `url` exists because base64 has a hard ceiling. V8 caps strings at ~512 MB and
+    base64 inflates by 4/3, so the app CANNOT encode a file above roughly 384 MB at
+    all. Measured on this deployment: the 1,431,758,117-byte file (fileid 626) failed
+    with "Cannot create a string longer than 0x1fffffe8 characters" before ever
+    reaching this service.
+
+    Passing the URL keeps the bytes out of any JavaScript string entirely. The
+    Nextcloud credentials ride along in `authHeader`, exactly as the app already
+    sends them — this service is not granted broader Nextcloud access than the app.
+    """
+    image: Optional[str] = Field(default=None, description="Base64-encoded source image data")
+    url: Optional[str] = Field(default=None, description="URL to stream the source from (preferred)")
+    authHeader: Optional[str] = Field(default=None, description="Authorization header for `url`")
+    size: int = Field(default=540, description="Target longest edge in pixels (clamped server-side)")
+    fileId: Optional[str] = Field(default=None, description="Enables the disk cache when provided")
+    mtime: Optional[str] = Field(default=None, description="Source mtime; part of the cache key")
+
+
+@app.post("/api/v1/image/render", tags="Render")
+async def render_image_endpoint(request: RenderRequest):
+    """
+    Render a downscaled JPEG preview for a source image.
+
+    Used by the app's preview proxy when Nextcloud's /core/preview returns 404 —
+    which happens for some genuine .tiff files.
+
+    Returns the JPEG directly (image/jpeg), or a 422 with a short error code the
+    client can display:
+
+      - `DECODE-FAILED` — no decoder (pyvips or Pillow) could read the image
+      - `UNREACHABLE`   — the URL could not be fetched
+
+    Rendering is cached on disk keyed by fileId+size+mtime, so a grid of thumbnails
+    does not re-decode the same originals on every scroll.
+    """
+    from .rendering import build_cache_key, render_from_bytes, render_from_url
+
+    cache_key = None
+    if request.fileId:
+        cache_key = build_cache_key(request.fileId, request.size, request.mtime)
+
+    # --- Mode 1: stream from a URL (no size ceiling) ---
+    if request.url:
+        logger.info(
+            "Rendering preview from URL, size=%d, cache_key=%s",
+            request.size, cache_key or "(none)",
+        )
+        result = render_from_url(
+            request.url,
+            size=request.size,
+            cache_key=cache_key,
+            auth_header=request.authHeader,
+        )
+    # --- Mode 2: inline base64 (subject to the caller's string limit) ---
+    elif request.image:
+        import base64
+
+        try:
+            image_bytes = base64.b64decode(request.image)
+        except Exception as exc:  # noqa: BLE001
+            raise HTTPException(status_code=400, detail=f"Invalid base64 image data: {exc}")
+
+        if not image_bytes:
+            raise HTTPException(status_code=400, detail="Image data is empty")
+
+        logger.info(
+            "Rendering preview: %d bytes, size=%d, cache_key=%s",
+            len(image_bytes), request.size, cache_key or "(none)",
+        )
+        result = render_from_bytes(image_bytes, size=request.size, cache_key=cache_key)
+    else:
+        raise HTTPException(
+            status_code=400,
+            detail="Either `url` or `image` must be provided",
+        )
+
+    if not result.ok:
+        logger.warning("Render failed: code=%s detail=%s", result.error_code, result.error)
+        # 422, not 500: the request was well-formed, the IMAGE could not be read.
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "errorCode": result.error_code or "DECODE-FAILED",
+                "message": result.error or "The image could not be decoded",
+            },
+        )
+
+    logger.info(
+        "Rendered preview via %s: %d bytes%s",
+        result.decoder, len(result.jpeg or b""), " (from cache)" if result.from_cache else "",
+    )
+
+    return Response(
+        content=result.jpeg,
+        media_type="image/jpeg",
+        headers={
+            # Tells the app whether this came from the disk cache, which is useful
+            # when tuning cache behaviour.
+            "X-Render-Decoder": result.decoder or "unknown",
+            "X-Render-Cache": "hit" if result.from_cache else "miss",
+        },
+    )
 
 
 # ─── Entry Point ─────────────────────────────────────────────────────────────

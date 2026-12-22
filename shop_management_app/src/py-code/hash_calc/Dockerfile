@@ -21,6 +21,11 @@ RUN apt-get update && apt-get install -y \
 # Set working directory
 WORKDIR /app
 
+# Rendered-preview cache. Mounted as a named volume by docker-compose so thumbnails
+# survive restarts and rebuilds. Created here too, so the service still works when
+# the volume is not mounted (e.g. a bare `docker run`).
+RUN mkdir -p /app/render-cache
+
 # Copy requirements first for better layer caching
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
