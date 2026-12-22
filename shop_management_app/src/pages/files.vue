@@ -3,6 +3,7 @@ import { ref, computed, onMounted, onUnmounted, nextTick, watch, type Ref, onAct
 import { useRagSearch, type SearchResult } from '~/composables/useRagSearch'
 import { useImagePreview } from '~/composables/useImagePreview'
 import ImagePreviewModal from '~/components/ImagePreviewModal.vue'
+import FileMetadataModal from '~/components/FileMetadataModal.vue'
 import type { Shop } from '~/types/shop'
 import type { Account } from '~/types/account'
 import type { LinkFileResult } from '~/types/linkFiles'
@@ -16,6 +17,24 @@ type SortOrder = 'asc' | 'desc'
 
 // ========== Image Preview ==========
 const { open: openPreview, close: closePreview, navigate: navigatePreview, state: previewState } = useImagePreview()
+
+// ========== File Details (read-only metadata modal) ==========
+// Clicking a card opens this instead of the bare image viewer: caption, tags and
+// description are junctioned to the file and an operator browsing here should be
+// able to see them without leaving the page. Nothing is editable from here.
+const metadataModalFile = ref<{ fileId: number; filename: string; previewUrl: string } | null>(null)
+
+function openFileMetadata(fileId: number, filename: string) {
+  metadataModalFile.value = {
+    fileId,
+    filename,
+    previewUrl: getEnlargedPreviewUrl(fileId),
+  }
+}
+
+function closeFileMetadata() {
+  metadataModalFile.value = null
+}
 
 // ========== RAG Search ==========
 // ========== RAG Search ==========
@@ -178,7 +197,17 @@ function getEnlargedPreviewUrl(fileId: number): string {
   return `/api/files/preview-proxy/${fileId}?x=1080&y=1080`
 }
 
+/**
+ * The card-level action. Opens the metadata modal (caption / tags / description).
+ * Pure full-screen zooming is still reachable from inside that modal via its
+ * enlarge button, which forwards to `openPreviewModal`.
+ */
 function openPreviewModal(fileId: number, filename: string) {
+  openFileMetadata(fileId, filename)
+}
+
+/** Full-screen viewer, no metadata — used by the modal's enlarge affordance. */
+function openPreviewModalFullscreen(fileId: number, filename: string) {
   openPreview({ fileId, filename, previewUrl: getEnlargedPreviewUrl(fileId) })
 }
 
@@ -765,6 +794,7 @@ useHead({ title: 'Files - Art Management' })
               v-for="(result, index) in currentResults"
               :key="index"
               class="group bg-white dark:bg-gray-800 rounded-lg border border-gray-200 dark:border-gray-700 overflow-hidden hover:shadow-lg hover:border-blue-300 dark:hover:border-blue-600 transition-all cursor-pointer relative"
+              @click="openPreviewModal(getFileId(result), getFilename(result))"
             >
               <!-- Image -->
               <div class="aspect-square bg-gray-100 dark:bg-gray-900 relative overflow-hidden">
@@ -779,9 +809,10 @@ useHead({ title: 'Files - Art Management' })
                 <div v-if="'similarity' in result" class="absolute top-2 right-2 px-2 py-1 bg-black/70 text-white text-xs rounded-full">
                   {{ formatSimilarity((result as SearchResult).similarity) }}
                 </div>
-                <!-- Enlarge Icon -->
+                <!-- Details affordance (the whole card opens the same modal) -->
                 <button
                   class="absolute top-2 left-2 z-10 p-1.5 rounded-md bg-black/50 text-white opacity-0 group-hover:opacity-100 transition-opacity hover:bg-black/70"
+                  title="View details"
                   @click.stop.prevent="openPreviewModal(getFileId(result), getFilename(result))"
                 >
                   <Maximize2 class="w-3.5 h-3.5" />
@@ -923,6 +954,7 @@ useHead({ title: 'Files - Art Management' })
           v-for="file in filteredFiles"
           :key="file.fileId"
           class="group bg-white dark:bg-gray-800 rounded-lg border border-gray-200 dark:border-gray-700 overflow-hidden hover:shadow-lg hover:border-blue-300 dark:hover:border-blue-600 transition-all cursor-pointer relative"
+          @click="openPreviewModal(file.fileId, file.filename)"
         >
           <div class="aspect-square bg-gray-100 dark:bg-gray-900 relative overflow-hidden">
             <img
@@ -932,9 +964,10 @@ useHead({ title: 'Files - Art Management' })
               loading="lazy"
               @error="e => (e.target as HTMLImageElement).style.display = 'none'"
             />
-            <!-- Enlarge Icon (Top Left) -->
+            <!-- Details affordance (Top Left; the whole card opens the same modal) -->
             <button
               class="absolute top-2 left-2 z-10 p-1.5 rounded-md bg-black/50 text-white opacity-0 group-hover:opacity-100 transition-opacity hover:bg-black/70"
+              title="View details"
               @click.stop.prevent="openPreviewModal(file.fileId, file.filename)"
             >
               <Maximize2 class="w-3.5 h-3.5" />
@@ -1014,9 +1047,11 @@ useHead({ title: 'Files - Art Management' })
             <div class="p-4 flex items-center justify-center bg-gray-100 dark:bg-gray-800">
               <div class="relative">
                 <img :src="uploadedImagePreview || ''" :alt="uploadedImage?.name || 'Uploaded image'" class="max-w-full max-h-64 object-contain rounded" />
+                <!-- The uploaded image is a LOCAL FILE, not a Nextcloud file — there is
+                     no fileId and no junctioned metadata, so this stays the pure viewer. -->
                 <button
                   class="absolute top-2 right-2 p-1.5 rounded-md bg-black/50 text-white hover:bg-black/70"
-                  @click.stop.prevent="openPreviewModal(0, uploadedImage?.name || 'Uploaded')"
+                  @click.stop.prevent="openPreviewModalFullscreen(0, uploadedImage?.name || 'Uploaded')"
                   title="View enlarged"
                 >
                   <Maximize2 class="w-3.5 h-3.5" />
@@ -1106,6 +1141,7 @@ useHead({ title: 'Files - Art Management' })
               v-for="file in otherReverseMatches"
               :key="file.fileId"
               class="group bg-white dark:bg-gray-800 rounded-lg border border-gray-200 dark:border-gray-700 overflow-hidden hover:shadow-lg hover:border-blue-300 dark:hover:border-blue-600 transition-all cursor-pointer relative"
+              @click="openPreviewModal(file.fileId, file.filename)"
             >
               <div class="aspect-square bg-gray-100 dark:bg-gray-900 relative overflow-hidden">
                 <img
@@ -1115,9 +1151,10 @@ useHead({ title: 'Files - Art Management' })
                   loading="lazy"
                   @error="e => (e.target as HTMLImageElement).style.display = 'none'"
                 />
-                <!-- Enlarge Icon (Top Left) -->
+                <!-- Details affordance (Top Left; the whole card opens the same modal) -->
                 <button
                   class="absolute top-2 left-2 z-10 p-1.5 rounded-md bg-black/50 text-white opacity-0 group-hover:opacity-100 transition-opacity hover:bg-black/70"
+                  title="View details"
                   @click.stop.prevent="openPreviewModal(file.fileId, file.filename)"
                 >
                   <Maximize2 class="w-3.5 h-3.5" />
@@ -1265,7 +1302,17 @@ useHead({ title: 'Files - Art Management' })
       </Transition>
     </Teleport>
 
-    <!-- Image Preview Modal -->
+    <!-- Read-only file details: caption / tags / description, fetched on open -->
+    <FileMetadataModal
+      v-if="metadataModalFile"
+      :file-id="metadataModalFile.fileId"
+      :file-name="metadataModalFile.filename"
+      :preview-url="metadataModalFile.previewUrl"
+      @close="closeFileMetadata"
+      @enlarge="openPreviewModalFullscreen(metadataModalFile.fileId, metadataModalFile.filename)"
+    />
+
+    <!-- Full-screen image viewer (no metadata) -->
     <ImagePreviewModal :state="previewState" :close="closePreview" :navigate="navigatePreview" />
   </div>
 </template>

@@ -5,6 +5,7 @@ import {
 } from '~/composables/useLinkedFiles'
 import type { LinkedFileResult } from '~/types/linkedFile'
 import type { Shop } from '~/types/shop'
+import FileMetadataModal from '~/components/FileMetadataModal.vue'
 import {
   Search,
   Loader2,
@@ -71,6 +72,26 @@ async function fetchShops() {
 function getPreviewUrl(file: LinkedFileResult, size: number = 540): string {
   const fileId = Number(file.fileId)
   return `/api/files/preview-proxy/${fileId}?size=${size}`
+}
+
+// ========== File Details (read-only metadata modal) ==========
+// The table rows here show filename / display names / accounts only. Caption, tags
+// and description are junctioned to the file, so clicking the thumbnail opens them
+// read-only instead of making the operator hunt for the picture elsewhere.
+const metadataModalFile = ref<{ fileId: number; filename: string; previewUrl: string } | null>(null)
+
+function openFileMetadata(file: LinkedFileResult) {
+  const fileId = Number(file.fileId)
+  if (!fileId || Number.isNaN(fileId)) return
+  metadataModalFile.value = {
+    fileId,
+    filename: file.filename,
+    previewUrl: `/api/files/preview-proxy/${fileId}?x=1080&y=1080`,
+  }
+}
+
+function closeFileMetadata() {
+  metadataModalFile.value = null
 }
 
 // Published toggle helper
@@ -328,14 +349,21 @@ onUnmounted(() => {
               :key="file.fileId"
               class="hover:bg-gray-50 dark:hover:bg-gray-800/50 transition-colors"
             >
-              <!-- Preview -->
+              <!-- Preview — clicking opens the read-only detail modal -->
               <td class="px-4 py-3">
-                <img
-                  :src="getPreviewUrl(file, 64)"
-                  :alt="file.filename"
-                  class="w-12 h-12 rounded object-cover"
-                  @error="e => { (e.target as HTMLImageElement).style.display = 'none' }"
-                />
+                <button
+                  type="button"
+                  class="block rounded overflow-hidden ring-offset-2 ring-offset-white dark:ring-offset-gray-900 hover:ring-2 hover:ring-blue-400 transition-shadow"
+                  title="View details"
+                  @click="openFileMetadata(file)"
+                >
+                  <img
+                    :src="getPreviewUrl(file, 64)"
+                    :alt="file.filename"
+                    class="w-12 h-12 rounded object-cover"
+                    @error="e => { (e.target as HTMLImageElement).style.display = 'none' }"
+                  />
+                </button>
               </td>
               <!-- Filename -->
               <td class="px-4 py-3">
@@ -535,6 +563,15 @@ onUnmounted(() => {
         </div>
       </Transition>
     </Teleport>
+
+    <!-- Read-only file details: caption / tags / description, fetched on open -->
+    <FileMetadataModal
+      v-if="metadataModalFile"
+      :file-id="metadataModalFile.fileId"
+      :file-name="metadataModalFile.filename"
+      :preview-url="metadataModalFile.previewUrl"
+      @close="closeFileMetadata"
+    />
   </div>
 </template>
 
