@@ -1,10 +1,12 @@
 <script setup lang="ts">
-import { computed, ref, watch, reactive } from 'vue'
+import { computed, ref, watch, reactive, onMounted } from 'vue'
 import { useAuth } from '~/composables/useAuth'
 import { useTagPipeline } from '~/composables/useTagPipeline'
+import { useGeneratorOptions, type PipelineKind } from '~/composables/useGeneratorOptions'
 import { useImagePreview } from '~/composables/useImagePreview'
 import ImagePreviewModal from '~/components/ImagePreviewModal.vue'
-import { ChevronDown, ChevronUp, Sparkles, Loader2, ArrowLeft, ArrowRight, Settings2, X, XCircle, Play } from 'lucide-vue-next'
+import PipelineOptionsCard from '~/components/tags-and-tagging/PipelineOptionsCard.vue'
+import { ChevronDown, ChevronUp, Sparkles, Loader2, ArrowLeft, ArrowRight, Settings2, X, XCircle, Play, Tag, AlignLeft, Quote } from 'lucide-vue-next'
 
 const { isAdmin } = useAuth()
 const {
@@ -45,12 +47,50 @@ type GenerationMode = 'tags' | 'descriptions' | 'captions' | 'both' | 'all'
 // State
 const scanResults = ref<FileInfo[]>([])
 const isGenerating = ref(false)
-const tagSettingsExpanded = ref(true)
-const tagMaxTags = ref(20)
-const tagTemperature = ref(0.1)
-const tagMaxTokens = ref(3000)
-const tagThinkingEnabled = ref(true)
-const tagCustomPrompt = ref('')
+
+// Per-pipeline generation options (tags / descriptions / captions).
+// Bounds and defaults come from the server so the sliders and the endpoint
+// clamps can never disagree; values persist for the browser session.
+const {
+  profiles,
+  options: pipelineOptions,
+  activeTab,
+  cardExpanded,
+  PIPELINE_TABS,
+  loadProfiles,
+  updateOption,
+  resetPipeline,
+  isCustomized,
+  buildRequestBody,
+} = useGeneratorOptions()
+
+const PIPELINE_ICONS: Record<PipelineKind, any> = {
+  tags: Tag,
+  descriptions: AlignLeft,
+  captions: Quote,
+}
+
+const activeProfile = computed(() => profiles.value[activeTab.value])
+const activeOptions = computed(() => pipelineOptions.value[activeTab.value])
+
+// Built-in GUIDANCE per pipeline, used as the textarea placeholder, plus the
+// output-format note the server always enforces. Fetched from the server on mount
+// so the client never keeps a second copy of a prompt.
+const guidancePrompts = ref<Record<PipelineKind, string>>({
+  tags: '',
+  descriptions: '',
+  captions: '',
+})
+
+const formatNotes = ref<Record<PipelineKind, string>>({
+  tags: '',
+  descriptions: '',
+  captions: '',
+})
+
+const activePlaceholder = computed(() => guidancePrompts.value[activeTab.value])
+const activeFormatNote = computed(() => formatNotes.value[activeTab.value])
+
 const activeFileTab = ref(0)
 const splitButtons = ref<Record<string, boolean>>({})
 const generatingFiles = reactive<Record<string, boolean>>({})
@@ -401,15 +441,22 @@ const generationProgress = ref<{ current: number; total: number } | null>(null)
 const isAborting = ref(false)
 const abortController = ref<AbortController | null>(null)
 
-const DEFAULT_TAG_SYSTEM_PROMPT = `You are an expert art tagging assistant. Analyze the provided image and return relevant tags for cataloging artwork and photographs.
-- Generate tags considering: subject matter, artistic style, medium, colors, composition, lighting, mood, technique
-- Tags should be specific, descriptive, and in English
-- Include both broad categories and specific details`
-const SYTSTEM_PROMPT_FORMAT_INSTRUCT = `
-\nOutput Format instructions:
-\nUse lowercase for all tags
-\nUse multi-word tags separated by spaces (e.g., "oil painting", "landscape view")
-\nReturn tags as a semicolon-separated list ONLY`
+async function loadDefaultPrompts(): Promise<void> {
+  try {
+    const data: any = await $fetch('/api/settings/rag-index/generation-defaults')
+    // The EDITABLE guidance is the placeholder; the full prompt is not editable.
+    if (data?.guidancePrompts) guidancePrompts.value = data.guidancePrompts
+    if (data?.outputFormatNotes) formatNotes.value = data.outputFormatNotes
+  } catch (error) {
+    console.warn('[tags.vue] Could not load default prompts for placeholders:', error)
+  }
+}
+
+// Single mount hook: pipeline profiles (bounds/defaults) + built-in prompts
+onMounted(async () => {
+  await loadProfiles()
+  await loadDefaultPrompts()
+})
 
 // Computed
 const selectedFilesList = computed(() => {
@@ -460,6 +507,18 @@ const progressPercentage = computed(() => {
   return Math.round((generationProgress.value.current / generationProgress.value.total) * 100)
 })
 
+/**
+ * True when NOTHING has been generated in any of the three pipelines.
+ * Gates the "Next" button. It used to check `generatedTags` alone, so an operator
+ * who generated only captions (or only descriptions) saw the button greyed out
+ * despite having staged, reviewable output.
+ */
+const hasNothingGenerated = computed(() =>
+  (generatedTags.value?.size ?? 0) === 0 &&
+  (generatedDescriptions.value?.size ?? 0) === 0 &&
+  (generatedCaptions.value?.size ?? 0) === 0
+)
+
 // Lazy loading: Get the subset of files to render based on visibleCount
 const visibleFiles = computed(() => {
   return selectedFilesList.value.slice(0, visibleCount.value)
@@ -492,14 +551,7 @@ async function generateTagsForFile(fileId: string) {
   try {
     const result = await $fetch('/api/settings/rag-index/generate-tags-direct', {
       method: 'POST',
-      body: {
-        file_ids: [fileId],
-        max_tags: tagMaxTags.value,
-        temperature: tagTemperature.value,
-        max_tokens: tagMaxTokens.value,
-        thinking_enabled: tagThinkingEnabled.value,
-        custom_prompt: tagCustomPrompt.value + SYTSTEM_PROMPT_FORMAT_INSTRUCT || DEFAULT_TAG_SYSTEM_PROMPT + SYTSTEM_PROMPT_FORMAT_INSTRUCT
-      }
+      body: buildRequestBody('tags', [fileId])
     })
     
     if (result?.results) {
@@ -529,9 +581,7 @@ async function generateDescriptionForFile(fileId: string) {
   try {
     const result = await $fetch('/api/settings/rag-index/generate-descriptions', {
       method: 'POST',
-      body: {
-        file_ids: [fileId]
-      }
+      body: buildRequestBody('descriptions', [fileId])
     })
     
     if (result?.results) {
@@ -556,9 +606,7 @@ async function generateCaptionForFile(fileId: string) {
   try {
     const result = await $fetch('/api/settings/rag-index/generate-captions', {
       method: 'POST',
-      body: {
-        file_ids: [fileId]
-      }
+      body: buildRequestBody('captions', [fileId])
     })
 
     if (result?.results) {
@@ -718,24 +766,27 @@ watch(selectedFilesList, () => {
       :icon="Settings2"
     />
 
-    <!-- Settings Panel -->
+    <!-- Generation Options — one collapsible card, one tab per pipeline.
+         Every tab renders the SAME component with that pipeline's profile, so the
+         three control sets cannot drift apart (the divergence this page has hit
+         before is documented in plans/APP-DOCUMENTATION-AND-FINDINGS.md). -->
     <div class="bg-white dark:bg-gray-800 rounded-lg border border-gray-200 dark:border-gray-700 overflow-hidden">
-      <button @click="tagSettingsExpanded = !tagSettingsExpanded" class="w-full p-4 flex items-center justify-between bg-gradient-to-r from-purple-900/30 to-blue-900/20 dark:from-purple-900/40 dark:to-blue-900/30 hover:from-purple-900/40 hover:to-blue-900/30 transition-colors">
+      <button @click="cardExpanded = !cardExpanded" class="w-full p-4 flex items-center justify-between bg-gradient-to-r from-purple-900/30 to-blue-900/20 dark:from-purple-900/40 dark:to-blue-900/30 hover:from-purple-900/40 hover:to-blue-900/30 transition-colors">
         <div class="flex items-center gap-2">
           <Settings2 class="w-5 h-5 text-purple-500 dark:text-purple-400" />
-          <span class="font-medium text-gray-900 dark:text-gray-100">Tag Generation Settings</span>
+          <span class="font-medium text-gray-900 dark:text-gray-100">Generation Options</span>
           <span v-if="hasSelectedFiles" class="text-xs px-2 py-0.5 bg-purple-100 dark:bg-purple-900/50 text-purple-700 dark:text-purple-300 rounded-full">{{ totalFiles }} files selected</span>
         </div>
-        <component :is="tagSettingsExpanded ? ChevronUp : ChevronDown" class="w-5 h-5 text-purple-500 dark:text-purple-400" />
+        <component :is="cardExpanded ? ChevronUp : ChevronDown" class="w-5 h-5 text-purple-500 dark:text-purple-400" />
       </button>
-      
-      <div v-if="tagSettingsExpanded" class="p-4 border-t border-gray-200 dark:border-gray-700 space-y-5">
-        <!-- Model & server settings hint -->
+
+      <div v-if="cardExpanded" class="p-4 border-t border-gray-200 dark:border-gray-700 space-y-4">
+        <!-- Model & server settings hint (rendered once, above the tabs) -->
         <div class="flex items-center justify-between gap-3 p-3 bg-blue-50 dark:bg-blue-950/40 border border-blue-200 dark:border-blue-900 rounded-lg">
           <p class="text-xs text-blue-700 dark:text-blue-300">
             AI model and LLM server (address, port, API key) are configured globally in
             <NuxtLink to="/settings/app/ai" class="font-medium underline hover:text-blue-800 dark:hover:text-blue-200">App Settings → AI Settings</NuxtLink>.
-            The options below override the defaults for this run only.
+            The options below override the defaults for this run only — each pipeline keeps its own settings.
           </p>
           <NuxtLink
             to="/settings/app/ai"
@@ -746,61 +797,47 @@ watch(selectedFilesList, () => {
           </NuxtLink>
         </div>
 
-        <!-- Max Tags per Picture - Full Width Slider -->
-        <div>
-          <label class="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">
-            Max Tags per Picture: <span class="text-purple-600 dark:text-purple-400">{{ tagMaxTags }}</span>
-          </label>
-          <input v-model.number="tagMaxTags" type="range" min="1" max="100" class="w-full h-2 bg-gray-200 dark:bg-gray-700 rounded-lg appearance-none cursor-pointer accent-blue-600" />
-          <div class="flex justify-between text-xs text-gray-500 mt-1">
-            <span>1</span>
-            <span>100</span>
-          </div>
+        <!-- Pipeline tabs — a "customized" dot marks tuned pipelines.
+             overflow-x-auto so the strip stays usable on narrow screens. -->
+        <div class="flex items-center gap-1 border-b border-gray-200 dark:border-gray-700 overflow-x-auto">
+          <button
+            v-for="tab in PIPELINE_TABS"
+            :key="tab.id"
+            @click="activeTab = tab.id"
+            class="flex items-center gap-1.5 px-3 py-2 text-sm font-medium border-b-2 -mb-px transition-colors whitespace-nowrap flex-shrink-0"
+            :class="activeTab === tab.id
+              ? 'border-purple-500 text-purple-600 dark:text-purple-400'
+              : 'border-transparent text-gray-500 dark:text-gray-400 hover:text-gray-700 dark:hover:text-gray-200'"
+          >
+            <component :is="PIPELINE_ICONS[tab.id]" class="w-4 h-4 flex-shrink-0" />
+            {{ tab.label }}
+            <span
+              v-if="isCustomized(tab.id)"
+              class="w-1.5 h-1.5 rounded-full bg-purple-500 flex-shrink-0"
+              title="Settings differ from the defaults for this pipeline"
+            />
+          </button>
         </div>
 
-        <!-- Model Temperature - Full Width Slider -->
-        <div>
-          <label class="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">
-            Model Temperature: <span class="text-purple-600 dark:text-purple-400">{{ tagTemperature }}</span>
-          </label>
-          <input v-model.number="tagTemperature" type="range" min="0" max="2" step="0.1" class="w-full h-2 bg-gray-200 dark:bg-gray-700 rounded-lg appearance-none cursor-pointer accent-blue-600" />
-          <div class="flex justify-between text-xs text-gray-500 mt-1">
-            <span>0 (precise)</span>
-            <span>2 (creative)</span>
-          </div>
-        </div>
-
-        <!-- Max Tokens - Full Width Input -->
-        <div>
-          <label class="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">
-            Max Tokens: <span class="text-purple-600 dark:text-purple-400">{{ tagMaxTokens }}</span>
-          </label>
-          <input v-model.number="tagMaxTokens" type="number" min="50" max="60000" class="w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-lg bg-white dark:bg-gray-700 text-gray-900 dark:text-gray-100" />
-          <p class="text-xs text-gray-500 mt-1">3000 tokens is usually enough for 10-20 detailed tags, but you need to increase the limit if you want more tags per file.</p>
-        </div>
-
-        <!-- Enable Thinking - Full Width Toggle -->
-        <div>
-          <label class="flex items-center justify-between cursor-pointer">
-            <div>
-              <span class="text-sm font-medium text-gray-700 dark:text-gray-300">Enable Thinking</span>
-              <p class="text-xs text-gray-500 mt-0.5">Use extended reasoning for better tags</p>
-            </div>
-            <button
-              @click="tagThinkingEnabled = !tagThinkingEnabled"
-              :class="['relative inline-flex h-6 w-11 items-center rounded-full transition-colors', tagThinkingEnabled ? 'bg-blue-600' : 'bg-gray-300 dark:bg-gray-600']"
-            >
-              <span :class="['inline-block h-4 w-4 transform rounded-full bg-white transition-transform', tagThinkingEnabled ? 'translate-x-6' : 'translate-x-1']" />
-            </button>
-          </label>
-        </div>
-
-        <!-- Custom Prompt - Full Width Textarea -->
-        <div>
-          <label class="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">Custom Prompt (optional - leave empty for default)</label>
-          <textarea v-model="tagCustomPrompt" rows="6" class="w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-lg bg-white dark:bg-gray-700 text-gray-900 dark:text-gray-100 resize-y" :placeholder="DEFAULT_TAG_SYSTEM_PROMPT" />
-          <p class="text-xs text-gray-500 mt-1">The system will append image analysis instructions to your prompt.</p>
-        </div>
+        <!-- Active pipeline's options -->
+        <PipelineOptionsCard
+          :key="activeTab"
+          :profile="activeProfile"
+          :quantity="activeOptions.quantity"
+          :temperature="activeOptions.temperature"
+          :max-tokens="activeOptions.maxTokens"
+          :thinking-enabled="activeOptions.thinkingEnabled"
+          :custom-prompt="activeOptions.customPrompt"
+          :placeholder-prompt="activePlaceholder"
+          :format-note="activeFormatNote"
+          :customized="isCustomized(activeTab)"
+          @update:quantity="updateOption(activeTab, 'quantity', $event)"
+          @update:temperature="updateOption(activeTab, 'temperature', $event)"
+          @update:max-tokens="updateOption(activeTab, 'maxTokens', $event)"
+          @update:thinking-enabled="updateOption(activeTab, 'thinkingEnabled', $event)"
+          @update:custom-prompt="updateOption(activeTab, 'customPrompt', $event)"
+          @reset="resetPipeline(activeTab)"
+        />
       </div>
     </div>
 
@@ -1425,8 +1462,15 @@ watch(selectedFilesList, () => {
         <ArrowLeft class="w-4 h-4" />
         Back to Scan Files
       </NuxtLink>
-      <NuxtLink to="/tags-and-tagging/review-data" :class="['px-4 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700 flex items-center gap-2', generatedTags?.size === 0 ? 'opacity-50 cursor-not-allowed' : '']">
-        Next: Apply Tags
+      <!-- "Apply Tags" undersold this step: it advances to the review of ALL staged
+           output (tags, descriptions and captions), not a tags-only action.
+           The disabled state keys off all three maps, not tags alone. -->
+      <NuxtLink
+        to="/tags-and-tagging/review-data"
+        :title="hasNothingGenerated ? 'Generate tags, descriptions or captions first' : 'Review the staged tags, descriptions and captions'"
+        :class="['px-4 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700 flex items-center gap-2 transition-colors', hasNothingGenerated ? 'opacity-50 cursor-not-allowed' : '']"
+      >
+        Review Staged Files
         <ArrowRight class="w-4 h-4" />
       </NuxtLink>
     </div>

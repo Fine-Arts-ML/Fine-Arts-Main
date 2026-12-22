@@ -7,11 +7,21 @@
  *
  * AI host/model configuration comes from the shared AI settings
  * (volume file → env → defaults), editable in App Settings → AI Settings.
+ *
+ * Per-run options (max_tags, temperature, max_tokens, thinking_enabled,
+ * custom_prompt) are resolved through the shared `generationPrompts` util, which
+ * is the same resolver the descriptions and captions endpoints use.
  */
 
 import { Pool } from 'pg'
 import { $fetch } from 'ofetch'
 import { getAiSettings, buildChatCompletionsUrl } from '~/server/utils/aiSettings'
+import {
+  resolveRunLimits,
+  buildSystemPrompt,
+  buildUserInstruction,
+  applyThinkingFlag,
+} from '~/server/utils/generationPrompts'
 
 export default defineEventHandler(async (event: any) => {
   // Get configuration from the shared AI settings (App Settings → AI Settings)
@@ -19,28 +29,21 @@ export default defineEventHandler(async (event: any) => {
   const aiEndpoint = buildChatCompletionsUrl(aiSettings)
   const aiModel = aiSettings.model
   const aiApiKey = aiSettings.apiKey
-  const maxTokens = aiSettings.maxTokens
-  const temperature = aiSettings.temperature
-  
+
   // Nextcloud configuration
   const ncHost = process.env.NC_HOST || 'localhost'
   const ncPort = parseInt(process.env.NC_PORT || '8080')
   const ncAcc = process.env.NC_ACC || 'Tom'
   const ncPass = process.env.NC_PASS || ''
   
-  // Tag generation defaults
-  const defaultMaxTags = parseInt(process.env.TAG_MAX_COUNT || '20')
-  const defaultTemperature = aiSettings.temperature
-  const defaultMaxTokens = aiSettings.maxTokens
-
   // Read request body
   const body = await readBody(event)
   const {
     file_ids,
-    max_tags = defaultMaxTags,
-    temperature: reqTemperature = defaultTemperature,
-    max_tokens = defaultMaxTokens,
-    thinking_enabled = true,
+    max_tags,
+    temperature: reqTemperature,
+    max_tokens,
+    thinking_enabled,
     custom_prompt,
     stream_progress = false  // Enable streaming progress updates
   }: {
@@ -68,31 +71,26 @@ export default defineEventHandler(async (event: any) => {
     })
   }
 
-  // Clamp values to reasonable ranges
-  const clampedMaxTags = Math.max(1, Math.min(100, max_tags))
-  const clampedTemperature = Math.max(0, Math.min(2, temperature || reqTemperature))
-  const clampedMaxTokens = Math.max(50, Math.min(4000, max_tokens || defaultMaxTokens))
+  // Resolve per-run options through the shared resolver:
+  // request body → global AI settings → tag profile defaults.
+  const limits = resolveRunLimits('tags', {
+    quantity: max_tags,
+    temperature: reqTemperature,
+    maxTokens: max_tokens,
+    thinkingEnabled: thinking_enabled,
+    aiSettings,
+  })
 
-  // Build the system prompt
-  const systemPrompt = custom_prompt || `You are an expert art tagging assistant. Analyze the provided image and return relevant tags for cataloging artwork and photographs.
+  const clampedMaxTags = limits.quantity
+  const clampedTemperature = limits.temperature
+  const clampedMaxTokens = limits.maxTokens
+  const thinkingEnabled = limits.thinkingEnabled
 
-Guidelines:
-- Generate between ${clampedMaxTags} tags per image (no more, no less than ${clampedMaxTags})
-- Consider: subject matter, artistic style, medium, colors, composition, lighting, mood, technique
-- Tags should be specific, descriptive, and in English
-- Use lowercase for all tags
-- Use multi-word tags separated by spaces (e.g., "oil painting", "landscape view")
-- Include both broad categories and specific details
-
-Output Format:
-- Return tags as a semicolon-separated list ONLY
-- Use semicolon with optional spaces as separator: Tag1 ; Tag 2 ; Tag3
-- Do NOT include any additional text, explanations, formatting, or markdown
-- Do NOT include brackets, quotes, or any other delimiters
-- Only return the raw tag string
-
-Example output:
-portrait ; oil painting ; warm tones ; vibrant ; impressionist ; indoor lighting ; close-up ; expressive ; canvas art ; human subject`
+  // Custom-vs-default resolution + tag output-format rules live in the shared util.
+  // (Previously the client concatenated the format block onto the prompt, so an
+  // empty custom prompt produced a truthy format-only string and the default
+  // instructions were never sent.)
+  const systemPrompt = buildSystemPrompt('tags', limits, custom_prompt)
 
   // Nextcloud base URL for preview
   const ncBaseUrl = `http://${ncHost}:${ncPort}`
@@ -254,7 +252,7 @@ portrait ; oil painting ; warm tones ; vibrant ; impressionist ; indoor lighting
           content: [
             {
               type: 'text' as const,
-              text: custom_prompt || `Analyze this image and generate tags. Return exactly ${clampedMaxTags} tags as a semicolon-separated list.`
+              text: buildUserInstruction('tags', limits)
             },
             {
               type: 'image_url' as const,
@@ -275,12 +273,8 @@ portrait ; oil painting ; warm tones ; vibrant ; impressionist ; indoor lighting
         stream: false
       }
 
-      // Add thinking parameters if enabled
-      if (thinking_enabled) {
-        // Some models support 'thinking' or 'reasoning' parameters
-        // This is provider-specific, so we add it conditionally
-        payload.extra_body = { thinking: true }
-      }
+      // Add thinking parameters if enabled (shared helper)
+      applyThinkingFlag(payload, thinkingEnabled)
 
       // Build headers
       const headers: Record<string, string> = {

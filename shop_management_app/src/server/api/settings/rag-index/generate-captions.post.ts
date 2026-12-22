@@ -11,48 +11,31 @@
  * (volume file -> env -> defaults), editable in App Settings -> AI Settings.
  *
  * Differences from generate-descriptions:
- *   - short single-line caption/title instead of a descriptive paragraph
- *   - output is post-processed (trimmed, quotes stripped, truncated)
+ *   - short single-line title instead of a descriptive paragraph
+ *   - output is post-processed (trimmed, quotes stripped, length-guarded)
  *   - uses the drizzle singleton instead of a `new Pool()` per file
+ *
+ * Per-run options (max_chars, temperature, max_tokens, thinking_enabled,
+ * custom_prompt) are resolved through the shared `generationPrompts` util.
+ *
+ * The title length limit used to be a hardcoded 120 here, while hand-written
+ * captions were allowed up to 255 (caption-create.post.ts) — an inconsistency,
+ * not a safeguard: `bre_captions.caption` is plain TEXT with no length
+ * constraint. The limit is now the operator's slider value (default 60, max 255).
  */
 
 import { $fetch } from 'ofetch'
 import { eq } from 'drizzle-orm'
 import { getAiSettings, buildChatCompletionsUrl } from '~/server/utils/aiSettings'
+import {
+  resolveRunLimits,
+  buildSystemPrompt,
+  buildUserInstruction,
+  applyThinkingFlag,
+  applyLengthGuard,
+} from '~/server/utils/generationPrompts'
 import { db } from '~/lib/db'
 import { ocFilecache } from '~/lib/nextcloud-schema'
-
-/** Hard cap on generated caption length (captions are titles, not prose). */
-const MAX_CAPTION_LENGTH = 120
-
-/**
- * Normalise raw LLM output into a single clean caption line.
- * Models tend to add quotes, trailing punctuation, prefixes and newlines.
- */
-function normaliseCaption(raw: string): string {
-  let text = (raw || '').trim()
-
-  // Collapse any newlines / multiple spaces into single spaces
-  text = text.replace(/\s+/g, ' ')
-
-  // Drop a leading label like `Caption:` / `Title:`
-  text = text.replace(/^(caption|title|name|image caption)\s*:\s*/i, '')
-
-  // Strip surrounding quotes / brackets
-  text = text.replace(/^["'“”‘’(\[]+/, '').replace(/["'“”‘’)\]]+$/, '')
-
-  // Remove a trailing full stop or semicolon list remnants
-  text = text.replace(/[.;,]+$/, '')
-
-  // Truncate on a word boundary where possible
-  if (text.length > MAX_CAPTION_LENGTH) {
-    const truncated = text.slice(0, MAX_CAPTION_LENGTH)
-    const lastSpace = truncated.lastIndexOf(' ')
-    text = (lastSpace > MAX_CAPTION_LENGTH * 0.6 ? truncated.slice(0, lastSpace) : truncated).trim()
-  }
-
-  return text.trim()
-}
 
 export default defineEventHandler(async (event: any) => {
   // --- Resolve AI configuration (App Settings -> AI Settings) ---
@@ -72,12 +55,18 @@ export default defineEventHandler(async (event: any) => {
   const body = await readBody(event)
   const {
     file_ids,
-    max_tokens = aiSettings.maxTokens,
-    temperature: reqTemperature = aiSettings.temperature,
+    max_tokens,
+    temperature: reqTemperature,
+    max_chars,
+    thinking_enabled,
+    custom_prompt,
   }: {
     file_ids: Array<number | string>
     max_tokens?: number
     temperature?: number
+    max_chars?: number
+    thinking_enabled?: boolean
+    custom_prompt?: string
   } = body || {}
 
   if (!file_ids || !Array.isArray(file_ids) || file_ids.length === 0) {
@@ -94,23 +83,23 @@ export default defineEventHandler(async (event: any) => {
     })
   }
 
-  // Captions are short: clamp far tighter than the description generator
-  const clampedMaxTokens = Math.max(50, Math.min(400, max_tokens))
-  const clampedTemperature = Math.max(0, Math.min(2, Number(reqTemperature) || 0))
+  // Resolve per-run options through the shared resolver:
+  // request body → global AI settings → caption profile defaults.
+  const limits = resolveRunLimits('captions', {
+    quantity: max_chars,
+    temperature: reqTemperature,
+    maxTokens: max_tokens,
+    thinkingEnabled: thinking_enabled,
+    aiSettings,
+  })
 
-  const systemPrompt = `You are an expert art title writer. Analyze the provided image and write a single short caption/title for it.
+  const clampedMaxTokens = limits.maxTokens
+  const clampedTemperature = limits.temperature
+  const thinkingEnabled = limits.thinkingEnabled
+  const titleMaxLength = limits.quantity
 
-Guidelines:
-- ONE short line only, roughly 3-10 words
-- Name the subject and, where useful, the style or mood
-- Plain descriptive language, in English
-- No hashtags, no keywords, no tags, no lists
-- Do not mention that it is an AI-generated description
-
-Output Format:
-- Return ONLY the caption text
-- No quotes, no trailing full stop, no prefix such as "Title:"
-- No markdown, no explanations`
+  // Custom-vs-default resolution lives in the shared util
+  const systemPrompt = buildSystemPrompt('captions', limits, custom_prompt)
 
   console.log(`[generate-captions] Starting generation for ${file_ids.length} file(s)`)
   console.log(`[generate-captions] AI Endpoint: ${aiEndpoint}`)
@@ -188,7 +177,7 @@ Output Format:
         {
           role: 'user' as const,
           content: [
-            { type: 'text' as const, text: 'Analyze this image and write one short caption/title for it.' },
+            { type: 'text' as const, text: buildUserInstruction('captions', limits) },
             { type: 'image_url' as const, image_url: { url: `data:image/jpeg;base64,${imageBase64}` } }
           ]
         }
@@ -201,6 +190,9 @@ Output Format:
         temperature: clampedTemperature,
         stream: false
       }
+
+      // Add thinking parameters if enabled (shared helper)
+      applyThinkingFlag(payload, thinkingEnabled)
 
       const headers: Record<string, string> = { 'Content-Type': 'application/json' }
       if (aiApiKey) headers['Authorization'] = `Bearer ${aiApiKey}`
@@ -237,8 +229,8 @@ Output Format:
         throw new Error(`Unexpected API response format. Response keys: ${Object.keys(aiResponse || {}).join(', ')}`)
       }
 
-      // Step 6: normalise into a clean single-line caption
-      const caption = normaliseCaption(String(textResponse))
+      // Step 6: normalise into a clean single-line title (operator's length limit)
+      const caption = applyLengthGuard(String(textResponse), titleMaxLength)
 
       console.log(`[generate-captions] Normalised caption: "${caption}"`)
 

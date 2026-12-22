@@ -5,11 +5,24 @@
  *
  * AI host/model configuration comes from the shared AI settings
  * (volume file → env → defaults), editable in App Settings → AI Settings.
+ *
+ * Per-run options (max_sentences, temperature, max_tokens, thinking_enabled,
+ * custom_prompt) are resolved through the shared `generationPrompts` util, which
+ * is the same resolver the tags and captions endpoints use. Uses the drizzle
+ * singleton instead of a `new Pool()` per file (that pool sat INSIDE the loop).
  */
 
-import { Pool } from 'pg'
 import { $fetch } from 'ofetch'
+import { eq } from 'drizzle-orm'
 import { getAiSettings, buildChatCompletionsUrl } from '~/server/utils/aiSettings'
+import {
+  resolveRunLimits,
+  buildSystemPrompt,
+  buildUserInstruction,
+  applyThinkingFlag,
+} from '~/server/utils/generationPrompts'
+import { db } from '~/lib/db'
+import { ocFilecache } from '~/lib/nextcloud-schema'
 
 export default defineEventHandler(async (event: any) => {
   // Get configuration from the shared AI settings (App Settings → AI Settings)
@@ -17,8 +30,6 @@ export default defineEventHandler(async (event: any) => {
   const aiEndpoint = buildChatCompletionsUrl(aiSettings)
   const aiModel = aiSettings.model
   const aiApiKey = aiSettings.apiKey
-  const maxTokens = aiSettings.maxTokens
-  const temperature = aiSettings.temperature
 
   // Nextcloud configuration
   const ncHost = process.env.NC_HOST || 'localhost'
@@ -30,12 +41,18 @@ export default defineEventHandler(async (event: any) => {
   const body = await readBody(event)
   const {
     file_ids,
-    max_tokens = maxTokens,
-    temperature: reqTemperature = temperature
+    max_tokens,
+    temperature: reqTemperature,
+    max_sentences,
+    thinking_enabled,
+    custom_prompt
   }: {
     file_ids: number[]
     max_tokens?: number
     temperature?: number
+    max_sentences?: number
+    thinking_enabled?: boolean
+    custom_prompt?: string
   } = body
 
   // Validate inputs
@@ -53,25 +70,23 @@ export default defineEventHandler(async (event: any) => {
     })
   }
 
-  // Clamp values to reasonable ranges
-  const clampedMaxTokens = Math.max(50, Math.min(4000, max_tokens))
-  const clampedTemperature = Math.max(0, Math.min(2, temperature || reqTemperature))
+  // Resolve per-run options through the shared resolver:
+  // request body → global AI settings → description profile defaults.
+  // NOTE: the old `temperature || reqTemperature` fallback dropped an explicit 0.
+  const limits = resolveRunLimits('descriptions', {
+    quantity: max_sentences,
+    temperature: reqTemperature,
+    maxTokens: max_tokens,
+    thinkingEnabled: thinking_enabled,
+    aiSettings,
+  })
 
-  // Build the system prompt for descriptions
-  const systemPrompt = `You are an expert art description writer. Analyze the provided image and write a detailed, descriptive paragraph that captures the essence of the artwork or photograph.
+  const clampedMaxTokens = limits.maxTokens
+  const clampedTemperature = limits.temperature
+  const thinkingEnabled = limits.thinkingEnabled
 
-Guidelines:
-- Write 2-4 sentences describing the image in detail
-- Include: subject matter, artistic style, colors, composition, mood, and any notable details
-- Use vivid, descriptive language
-- Write in English
-- Focus on what is visually present in the image
-- Do not include tags, keywords, or metadata - write natural prose
-
-Output Format:
-- Return only the description paragraph
-- Do NOT include any prefix, suffix, or formatting
-- Do NOT include tags or semicolon-separated lists`
+  // Custom-vs-default resolution lives in the shared util
+  const systemPrompt = buildSystemPrompt('descriptions', limits, custom_prompt)
 
   // Nextcloud base URL for preview
   const ncBaseUrl = `http://${ncHost}:${ncPort}`
@@ -90,40 +105,21 @@ Output Format:
     try {
       console.log(`[generate-descriptions] Processing file ${i + 1}/${file_ids.length}: ${fileId}`)
 
-      // Step 1: Get file info from database to find the path
-      const dbHost = process.env.DB_HOST || 'localhost'
-      const dbPort = parseInt(process.env.DB_PORT || '5432')
-      const dbName = process.env.DB_NAME || 'nextpsql'
-      const dbUser = process.env.DB_USER || 'nextuser'
-      const dbPassword = process.env.DB_PASSWORD || ''
-
-      const pool = new Pool({
-        host: dbHost,
-        port: dbPort,
-        database: dbName,
-        user: dbUser,
-        password: dbPassword,
-      })
-
+      // Step 1: file name from oc_filecache (drizzle singleton, not a new Pool per file)
       let fileName = ''
 
       try {
-        const fileQuery = `
-          SELECT name
-          FROM oc_filecache
-          WHERE fileid = $1::bigint
-          LIMIT 1
-        `
-        const fileResult = await pool.query(fileQuery, [fileId])
-
-        if (fileResult.rows.length > 0) {
-          fileName = fileResult.rows[0].name
+        const rows = await db
+          .select({ name: ocFilecache.name })
+          .from(ocFilecache)
+          .where(eq(ocFilecache.fileid, fileId))
+          .limit(1)
+        if (rows[0]?.name) {
+          fileName = rows[0].name
           console.log(`[generate-descriptions] File info: name=${fileName}`)
         }
       } catch (dbError: any) {
         console.warn(`[generate-descriptions] Could not query database for file ${fileId}: ${dbError.message}`)
-      } finally {
-        await pool.end()
       }
 
       // Step 2: Load image preview from Nextcloud
@@ -175,7 +171,7 @@ Output Format:
           content: [
             {
               type: 'text' as const,
-              text: 'Analyze this image and write a detailed description paragraph.'
+              text: buildUserInstruction('descriptions', limits)
             },
             {
               type: 'image_url' as const,
@@ -195,6 +191,9 @@ Output Format:
         temperature: clampedTemperature,
         stream: false
       }
+
+      // Add thinking parameters if enabled (shared helper)
+      applyThinkingFlag(payload, thinkingEnabled)
 
       // Build headers
       const headers: Record<string, string> = {
