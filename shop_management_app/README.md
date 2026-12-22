@@ -265,7 +265,36 @@ The application uses 20 `bre_` prefixed tables in PostgreSQL:
 > See `plans/replace-advance-index-with-oc-filecache.md`.
 | `bre_display_names` | Display name definitions |
 | `bre_display_name_index` | Display name to entity relationships |
-| `bre_hashes` | Perceptual hash values for reverse search |
+| `bre_hashes` | Perceptual hash values for reverse search. Since 2026-12-22 it has a primary key on `id` and staleness columns (`source_mtime`, `source_size`, `hashed_at`, `hash_failed`, `hash_error`) — migration 014 |
+
+### Rendering files Nextcloud cannot preview
+
+Nextcloud's `/core/preview` returns **404** for some genuine images, several `.tiff` files in
+this corpus, including a 237 MP one. Those rendered as blank tiles, and the AI generator pipeline
+failed on them for the same reason.
+
+The `hash-calc` service therefore also exposes `POST /api/v1/image/render`, and the preview proxy
+falls back to it on a 404. The proxy passes the **WebDAV URL** and the service streams the file
+itself, in 1 MB chunks:
+
+```
+browser → /api/files/preview-proxy/:id → hash-calc → WebDAV → pyvips/Pillow → JPEG
+```
+
+That indirection is required, not merely convenient. V8 caps strings at ~512 MB and base64
+inflates by 4/3, so the app cannot encode any file above roughly 384 MB at all. Passing the URL
+makes the request body 223 bytes instead of 1.9 GB, and leaves the container at 56 MB after
+rendering a 1.33 GB file.
+
+Decoding is **pyvips first, Pillow second**. libvips refuses some Photoshop-exported TIFFs at the
+header level, so the fallback is load-bearing. Both produce byte-identical hashes, so the existing
+`bre_hashes` rows stay valid.
+
+> ⚠️ `libvips-tools` must be installed in the `hash-calc` image. `libvips42` alone ships no TIFF
+> loader, and every load then silently falls through to ImageMagick and fails.
+
+See `plans/preview-fallback-for-files-without-previews.md` and
+`plans/hash-backfill-and-sync.md`.
 
 ### Authentication Tables
 
