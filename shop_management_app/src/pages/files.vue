@@ -1084,6 +1084,7 @@ useHead({ title: 'Files - Art Management' })
                 />
                 <button
                   class="absolute top-2 right-2 p-1.5 rounded-md bg-black/50 text-white hover:bg-black/70"
+                  title="View details"
                   @click.stop.prevent="openPreviewModal(bestReverseMatch.fileId, bestReverseMatch.filename)"
                 >
                   <Maximize2 class="w-3.5 h-3.5" />
