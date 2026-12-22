@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, computed, watch, onMounted } from 'vue'
+import { ref, computed, watch, onMounted, nextTick } from 'vue'
 import {
   Search, X, Plus, Image as ImageIcon, Loader2, Pencil,
   ChevronRight, Folder, FolderOpen,
@@ -171,6 +171,17 @@ watch(() => props.currentImages, (newImages) => {
   galleryImages.value = [...newImages]
 }, { deep: true })
 
+// Ref for the scrollable gallery images container (for auto-scroll)
+const galleryScrollContainer = ref<HTMLElement | null>(null)
+
+// Scroll to bottom of gallery images container
+async function scrollToBottom() {
+  await nextTick()
+  if (galleryScrollContainer.value) {
+    galleryScrollContainer.value.scrollTop = galleryScrollContainer.value.scrollHeight
+  }
+}
+
 // Add selected files to gallery
 async function addSelectedToGallery() {
   let selectedFileIds: number[] = []
@@ -209,6 +220,9 @@ async function addSelectedToGallery() {
     
     galleryImages.value = updated
     emit('update:images', updated)
+    
+    // Scroll to show newly added images
+    await scrollToBottom()
   } catch (e: any) {
     alert(e.message || e.statusMessage || 'Failed to add images')
   }
@@ -340,6 +354,9 @@ async function onDrop(event: DragEvent) {
     galleryImages.value = updated
     emit('update:images', updated)
     console.log('[DRAG] Successfully added image to gallery')
+    
+    // Scroll to show newly added images
+    await scrollToBottom()
   } catch (e: any) {
     console.error('[DRAG] drop error:', e)
     console.error('[DRAG] Error details:', e.message, e.statusCode, e.data)
@@ -364,7 +381,7 @@ function handleClose() {
 </script>
 
 <template>
-  <div class="flex flex-col h-[70vh] p-4">
+  <div class="flex flex-col h-full p-4">
     <!-- Header -->
     <div class="flex items-center justify-between pb-3 border-b">
       <div>
@@ -519,6 +536,7 @@ function handleClose() {
 
         <!-- Inner drop zone - only handles dragover to allow the outer container's drop handler to fire -->
         <div
+          ref="galleryScrollContainer"
           class="flex-1 overflow-y-auto p-3"
           @dragover.prevent="onDragOver"
         >
