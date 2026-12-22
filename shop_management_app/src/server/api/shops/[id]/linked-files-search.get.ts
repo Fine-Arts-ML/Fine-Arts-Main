@@ -1,4 +1,24 @@
-import { transformPreviewUrls } from '~/server/utils/preview'
+/**
+ * Linked files for one shop — the /linked-files table.
+ *
+ * SOURCE OF TRUTH (changed 2026-12-22)
+ * Filename and preview URL used to come from bre_advance_index, a stale copy of
+ * Nextcloud metadata with no writer in this codebase. They now come from
+ * oc_filecache.
+ *
+ * bre_file_junction REMAINS the primary filter: it is the source of truth for which
+ * files are linked to which shop/account, and that is unchanged. Only the metadata
+ * lookup moved.
+ *
+ * The junction join no longer needs a ::text cast. bre_file_junction.file_id is
+ * text and oc_filecache.fileid is bigint, so the cast moved to the filecache side —
+ * casting the junction side instead would raise "operator does not exist:
+ * bigint = text".
+ */
+
+import { db } from '~/lib/db'
+import { sql } from 'drizzle-orm'
+import { buildPreviewUrl } from '~/server/utils/preview'
 
 export default defineEventHandler(async (event) => {
   try {
@@ -62,7 +82,7 @@ export default defineEventHandler(async (event) => {
     }
 
     if (hasSearchQuery && searchQuery) {
-      whereClauses.push(`(ai.name ILIKE $${paramNum} OR dn.display_name ILIKE $${paramNum})`)
+      whereClauses.push(`(fc.name ILIKE $${paramNum} OR dn.display_name ILIKE $${paramNum})`)
       params.push(searchQuery)
       paramNum++
     }
@@ -73,14 +93,19 @@ export default defineEventHandler(async (event) => {
 
     const whereClause = whereClauses.join(' AND ')
 
-    // New query using bre_file_junction as the primary filter
-    // Aggregates all account names per file using a subquery
-    // Returns published status from bre_file_junction using BOOL_OR (PostgreSQL boolean OR aggregate)
+    // bre_file_junction is the primary filter; oc_filecache supplies the metadata.
+    // Aggregates all account names per file using a subquery.
+    // Returns published status from bre_file_junction using BOOL_OR (boolean OR aggregate).
+    //
+    // NOTE: no folder-scope clause is applied here, deliberately. A file that is
+    // linked to a shop was linked by an operator from the file browser, which is
+    // itself scoped — so re-filtering would silently hide linked files whose
+    // folder has since been removed from the Browse configuration. The junction
+    // is the authority on this surface.
     const rawQuery = `
       SELECT
-        ai.fileid AS "fileId",
-        ai.name AS "filename",
-        ai.preview_url AS "previewUrl",
+        fc.fileid::text AS "fileId",
+        fc.name AS "filename",
         BOOL_OR(fj.published) AS "published",
         (ARRAY_AGG(DISTINCT dn.display_name) FILTER (WHERE dn.display_name IS NOT NULL)) AS "allDisplayNames",
         (ARRAY_AGG(DISTINCT fj.account_id)) AS "accountIds",
@@ -88,41 +113,31 @@ export default defineEventHandler(async (event) => {
           SELECT ARRAY_AGG(DISTINCT sa2.account_name ORDER BY sa2.account_name)
           FROM bre_file_junction fj2
           JOIN bre_shop_account sa2 ON fj2.account_id = sa2.account_id
-          WHERE fj2.file_id = ai.fileid AND fj2.shop_id = $1
+          WHERE fj2.file_id = fc.fileid::text AND fj2.shop_id = $1
         ) AS "accountNames"
-      FROM bre_advance_index ai
-      INNER JOIN bre_file_junction fj ON ai.fileid::text = fj.file_id
+      FROM oc_filecache fc
+      INNER JOIN bre_file_junction fj ON fc.fileid::text = fj.file_id
       INNER JOIN bre_shop_account sa ON fj.account_id = sa.account_id
-      LEFT JOIN bre_display_name_index dni ON ai.fileid::text = dni.file_id
+      LEFT JOIN bre_display_name_index dni ON fc.fileid::text = dni.file_id
       LEFT JOIN bre_display_names dn ON dni.display_name_id = dn.display_name_id
       WHERE ${whereClause}
-      GROUP BY ai.fileid, ai.name, ai.preview_url
-      ORDER BY ai.fileid
+      GROUP BY fc.fileid, fc.name
+      ORDER BY fc.fileid
       ${limitOffsetClause}
     `
 
     console.log('[linked-files-search] Raw query:', rawQuery)
     console.log('[linked-files-search] Params:', params)
 
-    const pg = await import('pg')
-    const pool = new pg.Pool({
-      host: process.env.DB_HOST || 'localhost',
-      port: Number(process.env.DB_PORT) || 5432,
-      database: process.env.DB_NAME || 'shop_management',
-      user: process.env.DB_USER || 'postgres',
-      password: process.env.DB_PASSWORD || 'postgres',
-    })
-
-    const result = await pool.query(rawQuery, params)
-    const rows = (result as any).rows
+    const result = await db.execute(sql.raw(rawQuery), params as any[])
+    const rows = (result as any).rows || []
     console.log(`[linked-files-search] Result count:`, rows.length)
 
-    // Transform preview URLs to absolute URLs with actual dimensions
-    const transformedRows = transformPreviewUrls(rows, previewSize)
-
-    await pool.end()
-
-    return transformedRows
+    // Preview URLs are derived from the file id — oc_filecache has no preview_url column.
+    return rows.map((row: any) => ({
+      ...row,
+      previewUrl: buildPreviewUrl(row.fileId, previewSize),
+    }))
   } catch (error: any) {
     console.error('[linked-files-search] Error:', error)
     if (error.statusCode) throw error

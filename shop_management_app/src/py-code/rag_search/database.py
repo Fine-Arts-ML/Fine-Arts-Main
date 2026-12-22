@@ -96,11 +96,23 @@ class Database:
     
     def get_file_metadata(self, file_ids: List[str]) -> List[Dict]:
         """
-        Get file metadata (name, preview_url) for given file IDs.
-        
+        Get file metadata (name, preview URL) for given file IDs.
+
+        SOURCE OF TRUTH (changed 2026-12-22)
+        This read `bre_advance_index`, a denormalised copy of Nextcloud file
+        metadata left over from the Python/Streamlit version of this app. Nothing
+        in the current codebase wrote to it, so it went stale. It now reads
+        `oc_filecache`, which Nextcloud maintains automatically.
+
+        `preview_url` is no longer a column. The old value was always
+        `/core/preview?fileId=<fileid>&{prevsize}` — the file id we already have,
+        wrapped in a string that the caller regexes back apart. It is now returned
+        in that same shape so `search._build_preview_url()` and the client-side
+        `buildPreviewProxyUrl()` need no change.
+
         Args:
             file_ids: List of file IDs (as strings or integers).
-            
+
         Returns:
             List of dicts with 'fileid', 'name', and 'preview_url'.
         """
@@ -110,14 +122,17 @@ class Database:
             int_ids = [int(fid) for fid in file_ids if fid.isdigit()]
             if not int_ids:
                 return []
-            
+
             # Use named parameters for SQLAlchemy compatibility
             placeholders = ",".join([f":fid{i}" for i in range(len(int_ids))])
-            params = {f"fid{i}": str(val) for i, val in enumerate(int_ids)}
+            params = {f"fid{i}": val for i, val in enumerate(int_ids)}
             result = session.execute(
                 text(f"""
-                    SELECT fileid, name, preview_url
-                    FROM bre_advance_index
+                    SELECT
+                        fileid::text,
+                        name,
+                        '/core/preview?fileId=' || fileid::text || '&{{prevsize}}'
+                    FROM oc_filecache
                     WHERE fileid IN ({placeholders})
                 """),
                 params

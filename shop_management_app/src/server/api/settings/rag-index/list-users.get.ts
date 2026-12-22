@@ -37,17 +37,26 @@ export default defineEventHandler(async (event) => {
         ORDER BY s.id ASC`
       )
 
-      // Get display names from oc_users table if it exists
+      // Get display names from oc_users.
+      //
+      // NOTE: the column is `displayname`, with NO underscore. It was previously
+      // written as `display_name`, which made the query throw on every request;
+      // the catch below swallowed it and logged "oc_users table not found", so
+      // the real cause (a column typo) was never visible. The symptom was that
+      // "Sophia Ward" rendered as just "Sophia" in the Browse user picker.
       let displayNameMap = new Map<string, string>()
       try {
         const usersTableResult = await pool.query(
-          `SELECT uid, display_name FROM oc_users`
+          `SELECT uid, displayname FROM oc_users`
         )
         usersTableResult.rows.forEach((row: any) => {
-          displayNameMap.set(row.uid, row.display_name)
+          // displayname is nullable in Nextcloud — fall back to the uid.
+          if (row.displayname) {
+            displayNameMap.set(row.uid, row.displayname)
+          }
         })
-      } catch {
-        console.log('oc_users table not found, using uid as display name')
+      } catch (error: any) {
+        console.warn('[list-users] Could not read display names from oc_users; falling back to uid:', error?.message || error)
       }
 
       // Get user roles from bre_user_accounts table if it exists

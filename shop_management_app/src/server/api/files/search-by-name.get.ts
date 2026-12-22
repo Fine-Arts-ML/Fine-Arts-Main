@@ -6,10 +6,20 @@
  *   - limit: Max results (default: 10)
  *   - previewSize: Preview dimension (default: 540)
  *
- * Reuses transformPreviewUrls from ~/server/utils/preview for preview URL conversion.
+ * SOURCE OF TRUTH (changed 2026-12-22)
+ * This read `bre_advance_index` for the filename and preview URL. That table is a
+ * stale copy of Nextcloud metadata with no writer in this codebase; it is now read
+ * from `oc_filecache`. See plans/replace-advance-index-with-oc-filecache.md.
+ *
+ * Scope comes from App Settings -> Browse via buildFileBrowserScopeClause(), and
+ * FAILS CLOSED — an unconfigured instance returns no results rather than searching
+ * the whole Nextcloud instance.
  */
 
-import { transformPreviewUrls } from '~/server/utils/preview'
+import { db } from '~/lib/db'
+import { sql } from 'drizzle-orm'
+import { buildFileBrowserScopeClause } from '~/server/utils/indexFolderScope'
+import { buildPreviewUrl } from '~/server/utils/preview'
 
 export default defineEventHandler(async (event) => {
   const query = getQuery(event).query as string
@@ -20,36 +30,38 @@ export default defineEventHandler(async (event) => {
     throw createError({ statusCode: 400, statusMessage: 'Query is required' })
   }
 
-  const pgModule = await import('pg')
-  const pool = new pgModule.Pool({
-    host: process.env.DB_HOST || 'localhost',
-    port: Number(process.env.DB_PORT) || 5432,
-    database: process.env.DB_NAME || 'shop_management',
-    user: process.env.DB_USER || 'postgres',
-    password: process.env.DB_PASSWORD || 'postgres',
-  })
-
-  try {
-    const searchParam = `%${query.trim()}%`
-    const rawQuery = `
-      SELECT DISTINCT ON (ai.fileid)
-        ai.fileid AS "fileId",
-        ai.name AS "filename",
-        ai.preview_url AS "previewUrl",
-        dn.display_name AS "displayName"
-      FROM bre_advance_index ai
-      LEFT JOIN bre_display_name_index dni ON ai.fileid::text = dni.file_id
-      LEFT JOIN bre_display_names dn ON dni.display_name_id = dn.display_name_id
-      WHERE ai.name ILIKE $1 OR dn.display_name ILIKE $1
-      ORDER BY ai.fileid
-      LIMIT $2
-    `
-
-    const result = await pool.query(rawQuery, [searchParam, limit])
-    const rows = (result as any).rows
-
-    return transformPreviewUrls(rows, previewSize)
-  } finally {
-    await pool.end()
+  // Fail closed: no configured folders means nothing to search.
+  const scopeClause = await buildFileBrowserScopeClause()
+  if (!scopeClause) {
+    console.warn('[SEARCH-BY-NAME] No folders configured in App Settings -> Browse; returning 0 rows')
+    return []
   }
+
+  const searchParam = `%${query.trim()}%`
+
+  // NOTE: `oc_filecache` must NOT be aliased. The scope clause is built from
+  // unqualified sql.identifier() fragments, but keeping the table unaliased avoids
+  // any ambiguity with bre_display_name_index and matches the convention the other
+  // list endpoints follow.
+  const rows = await db.execute(sql`
+    SELECT
+      fc.fileid::text AS "fileId",
+      fc.name AS "filename",
+      dn.display_name AS "displayName"
+    FROM oc_filecache fc
+    LEFT JOIN bre_display_name_index dni ON fc.fileid::text = dni.file_id
+    LEFT JOIN bre_display_names dn ON dni.display_name_id = dn.display_name_id
+    WHERE ${scopeClause}
+      AND (fc.name ILIKE ${searchParam} OR dn.display_name ILIKE ${searchParam})
+    ORDER BY fc.fileid
+    LIMIT ${limit}
+  `)
+
+  return ((rows as any).rows || []).map((row: any) => ({
+    fileId: row.fileId,
+    filename: row.filename || 'Unknown',
+    displayName: row.displayName,
+    // Derived from the file id — oc_filecache has no preview_url column.
+    previewUrl: buildPreviewUrl(row.fileId, previewSize),
+  }))
 })

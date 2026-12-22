@@ -33,12 +33,19 @@ export const shopsIndex = pgTable('bre_shops_index', {
   shopId: bigint('shop_id', { mode: 'number' }).references(() => shops.shopId),
 })
 
-// Advance index (file metadata)
-export const advanceIndex = pgTable('bre_advance_index', {
-  fileId: integer('fileid').primaryKey().generatedAlwaysAsIdentity(),
-  name: text('name').notNull(),
-  previewUrl: text('preview_url'),
-})
+// REMOVED 2026-12-22: advanceIndex ('bre_advance_index')
+//
+// That table was a denormalised copy of Nextcloud file metadata left over from the
+// Python/Streamlit version of this app. Nothing in this codebase wrote to it, it
+// had no primary key and no indexes, and its Drizzle definition did not match the
+// live table (which has five text columns — name, id, fileid, path, preview_url —
+// and no constraints at all).
+//
+// File metadata now comes from oc_filecache, which Nextcloud maintains
+// automatically. See server/utils/indexFolderScope.ts for the folder scope and
+// server/utils/preview.ts for preview-URL derivation.
+// Migration 013 drops the table.
+// See plans/replace-advance-index-with-oc-filecache.md
 
 // Display name table
 export const displayName = pgTable('bre_display_names', {

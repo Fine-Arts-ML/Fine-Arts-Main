@@ -92,8 +92,10 @@ export default defineEventHandler(async (event) => {
   const fileIdNum = Number(fileIdStr)
 
   try {
-    // 1. Filename from the authoritative source. bre_advance_index is only a
-    //    search index, so a file missing from it still resolves here.
+    // 1. Filename from oc_filecache, the authoritative source. (This endpoint
+    //    already read oc_filecache; the file-browser endpoints it used to differ
+    //    from were repointed at 2026-12-22 — see
+    //    plans/replace-advance-index-with-oc-filecache.md.)
     const fileRows = await db
       .select({ name: ocFilecache.name })
       .from(ocFilecache)

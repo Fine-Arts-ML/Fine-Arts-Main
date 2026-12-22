@@ -256,8 +256,13 @@ The application uses 20 `bre_` prefixed tables in PostgreSQL:
 | `bre_shop_account_matrix` | Many-to-many shop-account relationships |
 | `bre_account_index` | File-to-account links (critical data storage) |
 | `bre_shops_index` | File-to-shop links (critical data storage) |
-| `bre_advance_index` | File metadata (name, preview URL) |
 | `bre_file_junction` | Triadic shop-file-account relationships (query optimization) |
+
+> **File metadata** (name, preview URL) is read from Nextcloud's `oc_filecache`, which Nextcloud
+> maintains automatically — scoped to the folders configured under App Settings → Browse. It used to
+> come from a `bre_advance_index` table, a denormalised copy left over from the old Python/Streamlit
+> app; that table had no writer and was retired on 2026-12-22.
+> See `plans/replace-advance-index-with-oc-filecache.md`.
 | `bre_display_names` | Display name definitions |
 | `bre_display_name_index` | Display name to entity relationships |
 | `bre_hashes` | Perceptual hash values for reverse search |

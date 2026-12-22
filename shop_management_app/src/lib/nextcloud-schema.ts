@@ -8,7 +8,10 @@ import { pgTable, serial, varchar, bigint, boolean, timestamp, integer, text } f
 // Key columns: fileid, parent, name, size, mime_type, mtime, path
 export const ocFilecache = pgTable('oc_filecache', {
   fileid: bigint('fileid', { mode: 'number' }).primaryKey(),
-  storage: varchar('storage', { length: 255 }),
+  // NOTE: `storage` is a bigint foreign key into oc_storages.numeric_id, NOT a
+  // varchar. It was previously declared as varchar(255), which made drizzle emit
+  // a text comparison against a bigint column. Verified against the live DB.
+  storage: bigint('storage', { mode: 'number' }),
   path: varchar('path', { length: 255 }),
   pathHash: varchar('path_hash', { length: 255 }),
   parent: bigint('parent', { mode: 'number' }),
@@ -54,6 +57,25 @@ export const ocSystemtagObjectMapping = pgTable('oc_systemtag_object_mapping', {
 export const ocMimetype = pgTable('oc_mimetype', {
   id: bigint('id', { mode: 'number' }).primaryKey(),
   mimetype: varchar('mimetype', { length: 255 }),
+})
+
+// Nextcloud Storages table - maps storage ids to their numeric id
+//
+// WHY THIS EXISTS: a Nextcloud "user home" is a storage, not a path prefix.
+// `oc_storages.id` looks like `home::Tom` for user homes and
+// `local::/var/www/html/data/` for the system-level local storage.
+//
+// Path-based scoping cannot express this. On this instance only 4 of the 3441
+// `files/...` rows actually sit under `files/{uid}/...`, because Nextcloud also
+// mounts group/shared folders inside a single user's home. Joining
+// oc_filecache.storage -> oc_storages.numeric_id and filtering
+// `id LIKE 'home::%'` is the declarative way to say "user data only", and it
+// picks up newly registered Nextcloud users without any list to maintain.
+export const ocStorages = pgTable('oc_storages', {
+  numericId: bigint('numeric_id', { mode: 'number' }).primaryKey(),
+  id: varchar('id', { length: 255 }),
+  available: integer('available'),
+  lastChecked: integer('last_checked'),
 })
 
 // Application-managed: Tag Cache - cached tag lookup for faster queries

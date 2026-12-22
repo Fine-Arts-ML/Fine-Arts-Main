@@ -8,10 +8,26 @@
  *   - image: Uploaded image file
  *   - hashMethod: One of 'whash', 'ahash', 'phash', 'average'
  *
- * Reuses transformPreviewUrls from ~/server/utils/preview for preview URL conversion.
+ * SOURCE OF TRUTH (changed 2026-12-22)
+ * Names and preview URLs used to come from bre_advance_index via
+ *   INNER JOIN bre_advance_index ai ON h.id = ai.fileid::text
+ * That table is a stale copy of Nextcloud metadata with no writer in this codebase.
+ * The join now targets oc_filecache directly.
+ *
+ * IMPORTANT — the scope is applied EXPLICITLY here. Previously this endpoint
+ * inherited the 1517-file restriction *by accident*, because bre_advance_index
+ * happened to contain only the admin-configured folders. Repointing the join at
+ * all of oc_filecache without a scope clause would have silently widened reverse
+ * search to the entire Nextcloud instance. See buildFileBrowserScopeClause().
+ *
+ * Preview URLs are now derived from the file id via buildPreviewUrl() rather than
+ * extracted out of a stored preview_url string.
  */
 
-import { transformPreviewUrls } from '~/server/utils/preview'
+import { db } from '~/lib/db'
+import { sql } from 'drizzle-orm'
+import { buildFileBrowserScopeClause } from '~/server/utils/indexFolderScope'
+import { buildPreviewUrl } from '~/server/utils/preview'
 
 interface HashResult {
   whash: string
@@ -109,54 +125,55 @@ export default defineEventHandler(async (event: any) => {
     })
   }
 
-  const pgModule = await import('pg')
-  const pool = new pgModule.Pool({
-    host: process.env.DB_HOST || 'localhost',
-    port: Number(process.env.DB_PORT) || 5432,
-    database: process.env.DB_NAME || 'shop_management',
-    user: process.env.DB_USER || 'postgres',
-    password: process.env.DB_PASSWORD || 'postgres',
-  })
+  // Fail closed: without configured folders there is no defined search corpus.
+  const scopeClause = await buildFileBrowserScopeClause()
+  if (!scopeClause) {
+    console.warn('[reverse-search] No folders configured in App Settings -> Browse; returning 0 results')
+    return []
+  }
 
   try {
     console.log('[reverse-search] Starting database query...')
     console.log('[reverse-search] Hashes:', JSON.stringify(hashes))
     console.log('[reverse-search] Hash method:', hashMethod)
-    
+
     const previewSize = 540
 
-    // Query all hashes with their distances computed in JavaScript
-    // We fetch all rows and sort client-side since hamming_distance function doesn't exist
-    // Removed LIMIT to match Streamlit app behavior - all 1517+ rows must be scanned
-    const allMatchesQuery = `
+    // Query all hashes with their distances computed in JavaScript.
+    // We fetch all rows and sort client-side since hamming_distance function doesn't exist.
+    //
+    // bre_hashes.id is text; oc_filecache.fileid is bigint. The cast is on the
+    // filecache side (fileid::text) so the comparison stays text-to-text — casting
+    // the other way raises "operator does not exist: bigint = text".
+    //
+    // The scope clause is REQUIRED here. Without it this searches every image in
+    // the whole Nextcloud instance, whereas the old bre_advance_index join
+    // implicitly limited it to the admin-configured folders.
+    const allMatchesResult = await db.execute(sql`
       SELECT
         h.id AS "fileId",
-        ai.name AS "filename",
-        ai.preview_url AS "previewUrl",
+        fc.name AS "filename",
         dn.display_name AS "displayName",
         h.w_hash,
         h.a_hash,
         h.p_hash
       FROM bre_hashes h
-      INNER JOIN bre_advance_index ai ON h.id = ai.fileid::text
+      INNER JOIN oc_filecache fc ON h.id = fc.fileid::text
       LEFT JOIN bre_display_name_index dni ON h.id = dni.file_id
       LEFT JOIN bre_display_names dn ON dni.display_name_id = dn.display_name_id
-    `
+      WHERE ${scopeClause}
+    `)
 
-    const allMatchesResult = await pool.query(allMatchesQuery)
-    const allRows = (allMatchesResult as any).rows as Array<{
-      fileId: number
+    const allRows = ((allMatchesResult as any).rows || []) as Array<{
+      fileId: string
       filename: string
-      previewUrl: string
       displayName: string | null
       w_hash: string
       a_hash: string
       p_hash: string
     }>
-    
-    console.log('[reverse-search] Fetched', allRows.length, 'rows from database')
 
-    await pool.end()
+    console.log('[reverse-search] Fetched', allRows.length, 'rows from database')
 
     // Compute hamming distances client-side
     // Use min(whash, ahash, phash) as the ranking metric to match Streamlit app behavior
@@ -183,7 +200,6 @@ export default defineEventHandler(async (event: any) => {
     // Sort by minimum distance for initial ranking (matching Streamlit app ranking logic)
     rowsWithDistance.sort((a, b) => a.minDistance - b.minDistance)
 
-    // Transform preview URLs
     const top10 = rowsWithDistance.slice(0, 10)
 
     // Re-sort by selected hash method for display (matching Streamlit app behavior)
@@ -193,12 +209,19 @@ export default defineEventHandler(async (event: any) => {
       ahash: 'ahash_distance',
       phash: 'phash_distance',
     }
-    
+
     if (hashMethod in hashMethodColumnMap) {
       const column = hashMethodColumnMap[hashMethod]
       top10.sort((a, b) => parseInt(a[column], 10) - parseInt(b[column], 10))
     }
-    const transformed = transformPreviewUrls(top10, previewSize)
+
+    // Preview URLs are DERIVED from the file id. There is no preview_url column to
+    // transform any more — oc_filecache never had one, and the old value was only
+    // ever a roundabout way of storing the id we already hold.
+    const transformed = top10.map(row => ({
+      ...row,
+      previewUrl: buildPreviewUrl(row.fileId, previewSize),
+    }))
 
     // Build final result: best match first, then other 9
     const results = []
@@ -251,7 +274,8 @@ export default defineEventHandler(async (event: any) => {
   } catch (error: any) {
     console.error('[reverse-search] Error:', error)
     console.error('[reverse-search] Error stack:', error.stack)
-    try { await pool.end() } catch (_) {}
+    // No pool.end() here any more — the query runs on the shared drizzle singleton
+    // from lib/db.ts, which owns its own connection lifecycle.
     throw createError({
       statusCode: 500,
       statusMessage: 'Reverse search failed',

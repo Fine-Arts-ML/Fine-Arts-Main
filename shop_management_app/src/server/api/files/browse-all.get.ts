@@ -6,7 +6,24 @@
  *   - offset: Number of files to skip (default: 0)
  *   - sortBy: Sort field - 'fileid' or 'name' (default: 'fileid')
  *   - sortOrder: Sort order - 'asc' or 'desc' (default: 'asc')
+ *
+ * SOURCE OF TRUTH (changed 2026-12-22)
+ * This read `bre_advance_index`, a denormalised copy of Nextcloud file metadata
+ * written by the old Python/Streamlit version of this app. Nothing in the current
+ * codebase wrote to it, and it had no primary key and no indexes — so it was both
+ * stale and slower than the table it copied. It is now read from `oc_filecache`,
+ * which Nextcloud maintains automatically.
+ *
+ * Scope comes from App Settings -> Browse via buildFileBrowserScopeClause().
+ * That clause FAILS CLOSED: with no folders configured it returns null and this
+ * endpoint returns zero rows rather than every image in the instance. See
+ * plans/replace-advance-index-with-oc-filecache.md.
  */
+
+import { db } from '~/lib/db'
+import { sql } from 'drizzle-orm'
+import { buildFileBrowserScopeClause } from '~/server/utils/indexFolderScope'
+import { buildPreviewUrl } from '~/server/utils/preview'
 
 export default defineEventHandler(async (event) => {
   try {
@@ -14,9 +31,6 @@ export default defineEventHandler(async (event) => {
     const offset = parseInt(getQuery(event).offset as string || '0', 10)
     const sortBy = getQuery(event).sortBy as string || 'fileid'
     const sortOrder = (getQuery(event).sortOrder as string) || 'asc'
-
-    // DIAGNOSTIC LOGGING
-    console.log(`[BROWSE-ALL] REQUEST: limit=${limit}, offset=${offset}, sortBy=${sortBy}, sortOrder=${sortOrder}`)
 
     // Validate sortBy against whitelist
     const validSortBy: string[] = ['fileid', 'name']
@@ -36,52 +50,51 @@ export default defineEventHandler(async (event) => {
       })
     }
 
-    // Determine ORDER BY clause based on sortBy
-    // IMPORTANT: PostgreSQL requires DISTINCT ON expression to be first in ORDER BY
-    // So we always start with ai.fileid, then add secondary sort for name
-    let orderByClause: string
-    if (sortBy === 'name') {
-      // Primary sort by fileid (for DISTINCT ON), secondary sort by name (for user's sort preference)
-      orderByClause = `ORDER BY ai.fileid ${sortOrder}, ai.name ${sortOrder}`
-    } else {
-      orderByClause = `ORDER BY ai.fileid ${sortOrder}`
+    // Fail closed: no configured folders means nothing to browse.
+    //
+    // buildFileBrowserScopeClause() returns null when App Settings -> Browse has
+    // no folders. Ignoring that would expose every image in the instance,
+    // including Nextcloud's own appdata_* avatars.
+    const scopeClause = await buildFileBrowserScopeClause()
+    if (!scopeClause) {
+      console.warn('[BROWSE-ALL] No folders configured in App Settings -> Browse; returning 0 rows')
+      return []
     }
 
-    const pgModule = await import('pg')
-    const pool = new pgModule.Pool({
-      host: process.env.DB_HOST || 'localhost',
-      port: Number(process.env.DB_PORT) || 5432,
-      database: process.env.DB_NAME || 'shop_management',
-      user: process.env.DB_USER || 'postgres',
-      password: process.env.DB_PASSWORD || 'postgres',
-    })
+    // Whitelisted values only, so interpolation here is safe.
+    const orderDirection = sortOrder === 'desc' ? 'DESC' : 'ASC'
+    const orderColumn = sortBy === 'name' ? 'name' : 'fileid'
 
-    try {
-      const params = [limit, offset]
-      const limitOffsetClause = `LIMIT $1 OFFSET $2`
+    // NOTE: oc_filecache is deliberately aliased as `fc`. buildFileBrowserScopeClause()
+    // emits UNQUALIFIED sql.identifier() fragments ("path", "storage", "mimetype",
+    // "name"), so unlike files-with-tags.get.ts — which builds its clause from drizzle
+    // column objects and therefore must stay unaliased — this endpoint can alias safely.
+    // The alias is required here to disambiguate the join-free SELECT from the
+    // oc_mimetypes subquery inside the scope clause.
+    const result = await db.execute(sql`
+      SELECT
+        fc.fileid::text AS "fileId",
+        fc.name AS "filename",
+        fc.path AS "filePath"
+      FROM oc_filecache fc
+      WHERE ${scopeClause}
+      ORDER BY fc.${sql.raw(orderColumn)} ${sql.raw(orderDirection)}, fc.fileid ASC
+      LIMIT ${limit} OFFSET ${offset}
+    `)
 
-      const result = await pool.query(
-        `SELECT DISTINCT ON (ai.fileid)
-          ai.fileid AS "fileId",
-          ai.name AS "filename",
-          ai.preview_url AS "previewUrl"
-        FROM bre_advance_index ai
-        ${orderByClause}
-        ${limitOffsetClause}`,
-        params
-      )
+    const rows = ((result as any).rows || []).map((row: any) => ({
+      fileId: row.fileId,
+      filename: row.filename || 'Unknown',
+      // Derived, not stored: oc_filecache has no preview_url column. The proxy
+      // returns 404 for files with no cached preview and the UI falls back.
+      previewUrl: buildPreviewUrl(row.fileId, 540),
+    }))
 
-      const rows = (result as any).rows
-      console.log(`[BROWSE-ALL] RESPONSE: offset=${offset}, limit=${limit}, rowsReturned=${rows.length}, hasMore=${rows.length >= limit}`)
-      
-      if (rows.length > 0 && rows.length < limit) {
-        console.log(`[BROWSE-ALL] WARNING: Returned ${rows.length} rows which is less than limit ${limit} - this will stop infinite scroll!`)
-      }
-
-      return rows
-    } finally {
-      await pool.end()
+    if (rows.length > 0 && rows.length < limit) {
+      console.log(`[BROWSE-ALL] Last page: returned ${rows.length} of limit ${limit}`)
     }
+
+    return rows
   } catch (error: any) {
     if (error.statusCode) throw error
     throw createError({

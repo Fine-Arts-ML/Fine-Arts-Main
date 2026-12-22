@@ -303,7 +303,7 @@ The following 20 tables exist in the database with the `bre_` prefix:
 | 3 | `bre_shop_account_matrix` | [`shopAccountMatrix`](src/lib/schema.ts:19) | Many-to-many shop-account relationships |
 | 4 | `bre_account_index` | [`accountIndex`](src/lib/schema.ts:25) | File-to-account links (critical data storage) |
 | 5 | `bre_shops_index` | [`shopsIndex`](src/lib/schema.ts:31) | File-to-shop links (critical data storage) |
-| 6 | `bre_advance_index` | [`advanceIndex`](src/lib/schema.ts:37) | File metadata (name, preview URL) |
+| 6 | ~~`bre_advance_index`~~ | *(removed 2026-12-22)* | **RETIRED** — was file metadata (name, preview URL). A stale copy of Nextcloud data with no writer; file metadata now comes from `oc_filecache`. Migration 013 |
 | 7 | `bre_display_names` | [`displayName`](src/lib/schema.ts:44) | Display name definitions |
 | 8 | `bre_display_name_index` | [`displayNameMatrix`](src/lib/schema.ts:50) | Display name to entity relationships |
 | 9 | `bre_file_junction` | [`fileJunction`](src/lib/schema.ts:60) | Triadic shop-file-account relationships (query optimization) |
@@ -367,15 +367,19 @@ export const fileJunction = pgTable('bre_file_junction', {
 - ON CONFLICT DO NOTHING prevents duplicate entries during linking
 - Composite relationship: a file can be linked to the same shop multiple times via different accounts
 
-#### Advance Index (`bre_advance_index`)
+#### ~~Advance Index~~ (`bre_advance_index`) — REMOVED 2026-12-22
 
-```typescript
-export const advanceIndex = pgTable('bre_advance_index', {
-  fileId: integer('fileid').primaryKey().generatedAlwaysAsIdentity(),
-  name: text('name').notNull(),
-  previewUrl: text('preview_url'),
-})
-```
+This table no longer exists in the Drizzle schema. It was a denormalised copy of Nextcloud file
+metadata left over from the Python/Streamlit version of this app: nothing wrote to it, it had no
+primary key and no indexes, and its definition below never matched the live table (which has five
+`text` columns — `name`, `id`, `fileid`, `path`, `preview_url` — and no constraints).
+
+File metadata now comes from **`oc_filecache`**, which Nextcloud maintains automatically, scoped to
+the folders configured under App Settings → Browse. Preview URLs are derived from the file id via
+`buildPreviewUrl()` in `src/server/utils/preview.ts`.
+
+See `plans/replace-advance-index-with-oc-filecache.md` and migration
+`server/migrations/013_drop_advance_index.sql`.
 
 #### Display Names (`bre_display_names`)
 
