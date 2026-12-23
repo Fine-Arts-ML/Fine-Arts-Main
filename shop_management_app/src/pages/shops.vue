@@ -7,6 +7,7 @@ import {
 } from 'radix-vue'
 import { ChevronDown, Pencil, User, Trash2, Plus } from 'lucide-vue-next'
 import { useShops } from '~/composables/useShops'
+import ConfirmDialog from '~/components/ui/ConfirmDialog.vue'
 
 // Type for shop accounts map
 interface ShopAccountsMap {
@@ -165,9 +166,37 @@ async function handleCreateAccount() {
   }
 }
 
-// Delete shop handler
-async function handleDeleteShop(shopId: number) {
-  if (!confirm('Are you sure you want to delete this shop?')) return
+/**
+ * Pending destructive action.
+ *
+ * The three destructive actions on this page (delete shop, delete account from the
+ * management tab, unlink account) differ only in copy and the call they make, so one
+ * queued confirmation covers all three rather than three dialog states drifting apart.
+ */
+interface PendingAction {
+  title: string
+  message: string
+  subject?: string
+  confirmLabel: string
+  run: () => Promise<void>
+}
+
+const pendingAction = ref<PendingAction | null>(null)
+const actionBusy = ref(false)
+
+/** Ask for confirmation before deleting a shop. */
+function requestDeleteShop(shopId: number) {
+  const shop = shops.value.find((s: any) => s.shop_id === shopId)
+  pendingAction.value = {
+    title: 'Delete shop?',
+    message: 'Permanently delete the shop',
+    subject: shop?.shop_name,
+    confirmLabel: 'Delete shop',
+    run: () => performDeleteShop(shopId),
+  }
+}
+
+async function performDeleteShop(shopId: number) {
   deletingShop.value[shopId] = true
   try {
     await $fetch(`/api/shops/${shopId}`, { method: 'DELETE' })
@@ -203,10 +232,18 @@ async function handleDeleteAccount(shopId: number, accountId: number) {
 }
 
 // Delete account handler (Account Management tab - full deletion with confirmation)
-async function handleDeleteAccountFromManagement(accountId: number) {
-  if (!confirm('Are you sure you want to delete this account? This will also remove all associated file links and shop connections.')) {
-    return
+function requestDeleteAccountFromManagement(accountId: number) {
+  const account = accounts.value.find((a) => a.account_id === accountId)
+  pendingAction.value = {
+    title: 'Delete account?',
+    message: 'Permanently delete the account. This also removes all associated file links and shop connections.',
+    subject: account?.account_name,
+    confirmLabel: 'Delete account',
+    run: () => performDeleteAccountFromManagement(accountId),
   }
+}
+
+async function performDeleteAccountFromManagement(accountId: number) {
   const key = `management-${accountId}`
   deletingAccount.value[key] = true
   try {
@@ -219,6 +256,27 @@ async function handleDeleteAccountFromManagement(accountId: number) {
     alert(err.message || 'Failed to delete account')
   } finally {
     deletingAccount.value[key] = false
+  }
+}
+
+function cancelAction() {
+  if (actionBusy.value) return
+  pendingAction.value = null
+}
+
+/** Run the queued action, holding the dialog open with a busy state until it settles. */
+async function confirmAction() {
+  const action = pendingAction.value
+  if (!action || actionBusy.value) return
+
+  actionBusy.value = true
+  try {
+    await action.run()
+    pendingAction.value = null
+  } catch (err: any) {
+    alert(err.message || 'Action failed')
+  } finally {
+    actionBusy.value = false
   }
 }
 
@@ -352,8 +410,20 @@ async function handleLinkAccounts() {
   }
 }
 
-async function handleUnlinkAccount(shopId: number, accountId: number) {
-  if (!confirm('Unlink this account from the shop?')) return
+function requestUnlinkAccount(shopId: number, accountId: number) {
+  // shopAccounts is a map keyed by shop id, not a flat array
+  const account = (shopAccounts.value[shopId] || []).find((a) => a.account_id === accountId)
+  const shop = shops.value.find((s: any) => s.shop_id === shopId)
+  pendingAction.value = {
+    title: 'Unlink account?',
+    message: 'Unlink this account from the shop',
+    subject: shop?.shop_name ? `${account?.account_name} from ${shop.shop_name}` : account?.account_name,
+    confirmLabel: 'Unlink account',
+    run: () => performUnlinkAccount(shopId, accountId),
+  }
+}
+
+async function performUnlinkAccount(shopId: number, accountId: number) {
   try {
     await $fetch(`/api/shops/${shopId}/accounts`, {
       method: 'DELETE',
@@ -528,7 +598,7 @@ onMounted(async () => {
                     Manage Accounts
                   </button>
                   <button
-                    @click="handleDeleteShop(shop.shop_id)"
+                    @click="requestDeleteShop(shop.shop_id)"
                     class="flex items-center gap-2 px-3 py-2 text-sm text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-900/20 rounded-md transition-colors"
                     title="Delete Shop"
                   >
@@ -592,7 +662,7 @@ onMounted(async () => {
                       <Pencil class="w-4 h-4" />
                     </button>
                     <button
-                      @click="handleDeleteAccountFromManagement(account.account_id)"
+                      @click="requestDeleteAccountFromManagement(account.account_id)"
                       :disabled="deletingAccount[`management-${account.account_id}`]"
                       class="p-1.5 rounded-md hover:bg-red-100 dark:hover:bg-red-900/20 text-gray-600 dark:text-gray-400 hover:text-red-600 dark:hover:text-red-400 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
                       title="Delete"
@@ -725,5 +795,21 @@ onMounted(async () => {
         </div>
       </div>
     </Teleport>
+
+    <!-- Destructive-action confirmation (delete shop / delete account / unlink).
+         One dialog serves all three; `pendingAction` carries the copy and the call. -->
+    <ConfirmDialog
+      :open="pendingAction !== null"
+      :title="pendingAction?.title || ''"
+      :message="pendingAction?.message || ''"
+      :subject="pendingAction?.subject"
+      :confirm-label="pendingAction?.confirmLabel || 'Confirm'"
+      cancel-label="Cancel"
+      :busy="actionBusy"
+      variant="destructive"
+      @confirm="confirmAction"
+      @cancel="cancelAction"
+      @update:open="(v: boolean) => { if (!v) cancelAction() }"
+    />
   </div>
 </template>

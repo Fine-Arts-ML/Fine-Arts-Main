@@ -6,6 +6,7 @@ import {
 import type { LinkedFileResult } from '~/types/linkedFile'
 import type { Shop } from '~/types/shop'
 import FileMetadataModal from '~/components/FileMetadataModal.vue'
+import ConfirmDialog from '~/components/ui/ConfirmDialog.vue'
 import {
   Search,
   Loader2,
@@ -104,12 +105,39 @@ async function handlePublishedToggle(file: LinkedFileResult, newPublished: boole
   }
 }
 
-// Unlink helper
-async function handleUnlink(file: LinkedFileResult, accountId?: number) {
-  if (!confirm('Are you sure you want to unlink this file?')) return
-  const success = await unlinkFile(Number(file.fileId), accountId ? Number(accountId) : undefined)
-  if (!success) {
-    alert('Failed to unlink file')
+/**
+ * Unlink confirmation. Queued rather than confirmed inline so the dialog can name the
+ * file and show a busy state; the native confirm() could do neither.
+ */
+const pendingUnlink = ref<{ file: LinkedFileResult; accountId?: number } | null>(null)
+const unlinkBusy = ref(false)
+
+function requestUnlink(file: LinkedFileResult, accountId?: number) {
+  pendingUnlink.value = { file, accountId }
+}
+
+function cancelUnlink() {
+  if (unlinkBusy.value) return
+  pendingUnlink.value = null
+}
+
+async function confirmUnlink() {
+  const target = pendingUnlink.value
+  if (!target || unlinkBusy.value) return
+
+  unlinkBusy.value = true
+  try {
+    const success = await unlinkFile(
+      Number(target.file.fileId),
+      target.accountId ? Number(target.accountId) : undefined
+    )
+    if (!success) {
+      alert('Failed to unlink file')
+      return
+    }
+    pendingUnlink.value = null
+  } finally {
+    unlinkBusy.value = false
   }
 }
 
@@ -429,7 +457,7 @@ onUnmounted(() => {
                     Edit Display Names
                   </button>
                   <button
-                    @click="handleUnlink(file, Number(file.accountId))"
+                    @click="requestUnlink(file, Number(file.accountId))"
                     class="inline-flex items-center gap-1.5 text-sm text-red-600 dark:text-red-400 hover:text-red-700 dark:hover:text-red-300 transition-colors whitespace-nowrap"
                   >
                     <Trash2 class="w-4 h-4" />
@@ -573,6 +601,21 @@ onUnmounted(() => {
       :file-name="metadataModalFile.filename"
       :preview-url="metadataModalFile.previewUrl"
       @close="closeFileMetadata"
+    />
+
+    <!-- Unlink confirmation -->
+    <ConfirmDialog
+      :open="pendingUnlink !== null"
+      title="Unlink file?"
+      message="Remove this file from the shop:"
+      :subject="pendingUnlink?.file.filename"
+      confirm-label="Unlink file"
+      cancel-label="Cancel"
+      :busy="unlinkBusy"
+      variant="destructive"
+      @confirm="confirmUnlink"
+      @cancel="cancelUnlink"
+      @update:open="(v: boolean) => { if (!v) cancelUnlink() }"
     />
   </div>
 </template>

@@ -2,6 +2,7 @@
 import { ref, computed, watch } from 'vue'
 import { X, Plus, Star, Search } from 'lucide-vue-next'
 import Input from '../ui/Input.vue'
+import ConfirmDialog from '../ui/ConfirmDialog.vue'
 import type { GalleryImageCaption } from '~/composables/useGalleries'
 
 interface Props {
@@ -221,25 +222,53 @@ function addNewCaption() {
   newCaptionInput.value = ''
 }
 
-// Save selections
-async function saveSelections() {
+/**
+ * Clear-all confirmation.
+ *
+ * Detecting a deliberate clear-all: the user had captions when the panel opened but
+ * has now deselected every one. The bulk endpoint requires an explicit `confirmClear`
+ * flag for empty payloads, so a failed seed-load can never silently wipe captions.
+ *
+ * When that happens the save is DEFERRED behind this dialog rather than confirmed
+ * inline: `window.confirm` blocked the thread and could not explain what was about to
+ * be lost. `confirmClearRequested` records the flag so the resumed save sends it.
+ */
+const showClearConfirm = ref(false)
+const confirmClearRequested = ref(false)
+
+/** Entry point from the Save button. May open the dialog instead of saving. */
+function saveSelections() {
+  const hadCaptionsOnLoad = (props.currentCaptions?.length ?? 0) > 0
+  const isEmptySelection = selectedAssignments.value.length === 0
+
+  if (hadCaptionsOnLoad && isEmptySelection) {
+    confirmClearRequested.value = true
+    showClearConfirm.value = true
+    return
+  }
+
+  confirmClearRequested.value = false
+  void performSave()
+}
+
+function cancelClear() {
+  if (isSaving.value) return
+  showClearConfirm.value = false
+  confirmClearRequested.value = false
+}
+
+/** Run the save the user just confirmed. */
+async function confirmClearAll() {
+  showClearConfirm.value = false
+  await performSave()
+}
+
+async function performSave() {
   isSaving.value = true
 
   try {
-    // Detect a deliberate clear-all: the user had captions when the panel opened but
-    // has now deselected every one. The bulk endpoint requires explicit confirmation
-    // for empty payloads so a failed seed-load can never silently wipe captions.
-    const hadCaptionsOnLoad = props.currentCaptions?.length > 0
-    const isEmptySelection = selectedAssignments.value.length === 0
-    const confirmClear = hadCaptionsOnLoad && isEmptySelection
+    const confirmClear = confirmClearRequested.value
 
-    if (confirmClear) {
-      const ok = window.confirm('Remove all captions from this image?')
-      if (!ok) {
-        isSaving.value = false
-        return
-      }
-    }
     // Filter out temporary captions (newly added with negative IDs)
     const existingCaptions = selectedAssignments.value.filter(a => a.captionId > 0)
     const newCaptions = selectedAssignments.value.filter(a => a.captionId < 0)
@@ -487,6 +516,21 @@ loadFileCaptions()
         </div>
       </div>
     </Transition>
+
+    <!-- Clear-all confirmation. Shown only when the panel opened WITH captions and
+         every one has now been deselected — the case the bulk endpoint guards. -->
+    <ConfirmDialog
+      :open="showClearConfirm"
+      title="Remove all captions?"
+      message="Every caption will be unlinked from this image. This cannot be undone."
+      confirm-label="Remove all"
+      cancel-label="Keep captions"
+      :busy="isSaving"
+      variant="destructive"
+      @confirm="confirmClearAll"
+      @cancel="cancelClear"
+      @update:open="(v: boolean) => { if (!v) cancelClear() }"
+    />
   </Teleport>
 </template>
 

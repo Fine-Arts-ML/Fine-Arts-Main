@@ -6,6 +6,7 @@ import ImagePreviewModal from '~/components/ImagePreviewModal.vue'
 // Shared "enlarged image + editable metadata" modal, used by the Tags, Captions and
 // Descriptions tabs. Extracted so the shell exists once instead of three times.
 import FileDetailModal from '~/components/gallery/FileDetailModal.vue'
+import ConfirmDialog from '~/components/ui/ConfirmDialog.vue'
 import {
   Tag,
   RefreshCw,
@@ -1598,22 +1599,64 @@ async function fetchFileDetail(fileId: string) {
   }
 }
 
-async function removeTagFromFile(tagId: number, fileId: string) {
-  if (!confirm('Remove this tag from the file?')) return
-  
+/**
+ * Pending destructive action, shared by the three removals on this page
+ * (remove tag, remove caption from the detail modal, remove caption link from a card).
+ *
+ * They differ only in copy and the call they make, so one queued confirmation covers
+ * all three. `message` may be multi-line; ConfirmDialog renders it as written.
+ */
+interface PendingAction {
+  title: string
+  message: string
+  subject?: string
+  confirmLabel: string
+  run: () => Promise<void>
+}
+
+const pendingAction = ref<PendingAction | null>(null)
+const actionBusy = ref(false)
+
+function cancelAction() {
+  if (actionBusy.value) return
+  pendingAction.value = null
+}
+
+/** Run the queued action, holding the dialog open with a busy state until it settles. */
+async function confirmAction() {
+  const action = pendingAction.value
+  if (!action || actionBusy.value) return
+
+  actionBusy.value = true
   try {
-    await $fetch('/api/settings/rag-index/remove-tag-mapping', {
-      method: 'DELETE',
-      body: { tag_id: tagId, file_id: fileId },
-    })
-    
-    // Refresh graph data
-    await fetchGraphData()
-    selectedFileDetail.value = null
-    selectedTag.value = null
+    await action.run()
+    pendingAction.value = null
   } catch (error: any) {
-    alert(`Failed to remove tag: ${error.message || 'Unknown error'}`)
+    alert(error.message || 'Action failed')
+  } finally {
+    actionBusy.value = false
   }
+}
+
+function requestRemoveTag(tagId: number, fileId: string) {
+  pendingAction.value = {
+    title: 'Remove tag?',
+    message: 'Remove this tag from the file.',
+    confirmLabel: 'Remove tag',
+    run: () => performRemoveTag(tagId, fileId),
+  }
+}
+
+async function performRemoveTag(tagId: number, fileId: string) {
+  await $fetch('/api/settings/rag-index/remove-tag-mapping', {
+    method: 'DELETE',
+    body: { tag_id: tagId, file_id: fileId },
+  })
+
+  // Refresh graph data
+  await fetchGraphData()
+  selectedFileDetail.value = null
+  selectedTag.value = null
 }
 
 // ========== List View Methods ==========
@@ -1987,14 +2030,21 @@ async function createCustomCaption() {
  * Same endpoint and same "unlink one, prune when orphaned" rule as the card's inline
  * control, then keeps the modal in sync with the card.
  */
-async function removeCaptionFromDetail(caption: any) {
+function requestRemoveCaptionFromDetail(caption: any) {
   if (!selectedCaptionFileDetail.value || captionDetailBusy.value) return
 
   const usage = Number(caption.usageCount) || 1
-  if (!confirm(usage > 1
-    ? `Remove this caption?\n\nIt is referenced by ${usage} links; the other ${usage - 1} will keep it.`
-    : 'Remove this caption?\n\nIt is not used anywhere else, so it will be deleted permanently.')) return
+  pendingAction.value = {
+    title: 'Remove caption?',
+    message: usage > 1
+      ? `It is referenced by ${usage} links; the other ${usage - 1} will keep it.`
+      : 'It is not used anywhere else, so it will be deleted permanently.',
+    confirmLabel: 'Remove caption',
+    run: () => performRemoveCaptionFromDetail(caption),
+  }
+}
 
+async function performRemoveCaptionFromDetail(caption: any) {
   captionDetailBusy.value = true
   const fileId = selectedCaptionFileDetail.value.file_id
   try {
@@ -2054,16 +2104,22 @@ const captionLinkBusy = ref(false)
  *   - decrement the ×N counters of the same captionId elsewhere, so the badge stays
  *     truthful without a full refetch
  */
-async function removeCaptionLink(fileId: string, caption: any) {
+function requestRemoveCaptionLink(fileId: string, caption: any) {
   if (captionLinkBusy.value) return
 
   const usage = Number(caption.usageCount) || 1
-  const message = usage > 1
-    ? `Remove this caption from ${caption.file_name || 'this file'}?\n\nIt is referenced by ${usage} links; the other ${usage - 1} will keep it.`
-    : `Remove this caption from ${caption.file_name || 'this file'}?\n\nIt is not used anywhere else, so the caption will be deleted permanently.`
+  pendingAction.value = {
+    title: 'Remove caption?',
+    message: usage > 1
+      ? `It is referenced by ${usage} links; the other ${usage - 1} will keep it.`
+      : 'It is not used anywhere else, so the caption will be deleted permanently.',
+    subject: caption.file_name,
+    confirmLabel: 'Remove caption',
+    run: () => performRemoveCaptionLink(fileId, caption),
+  }
+}
 
-  if (!confirm(message)) return
-
+async function performRemoveCaptionLink(fileId: string, caption: any) {
   captionLinkBusy.value = true
   try {
     const result = await $fetch('/api/settings/rag-index/caption-link', {
@@ -2546,7 +2602,7 @@ const isRefreshing = computed(() =>
                     >
                       {{ tag.name }}
                       <button
-                        @click.stop="removeTagFromFile(tag.id, selectedFileDetail.file_id)"
+                        @click.stop="requestRemoveTag(tag.id, selectedFileDetail.file_id)"
                         class="text-red-400 hover:text-red-600"
                         title="Remove tag"
                       >
@@ -2993,7 +3049,7 @@ const isRefreshing = computed(() =>
                        files is only unlinked here, while an unused one is deleted from
                        the pool entirely. -->
                   <button
-                    @click="removeCaptionLink(cap.file_id, c)"
+                    @click="requestRemoveCaptionLink(cap.file_id, c)"
                     :disabled="captionLinkBusy"
                     class="flex-shrink-0 opacity-0 group-hover/caption:opacity-100 inline-flex w-4 h-4 items-center justify-center rounded-full text-gray-400 hover:text-red-600 hover:bg-red-50 dark:hover:bg-red-900/30 disabled:opacity-40 transition-opacity"
                     :title="c.usageCount > 1
@@ -3339,7 +3395,7 @@ const isRefreshing = computed(() =>
               ×{{ c.usageCount }}
             </span>
             <button
-              @click="removeCaptionFromDetail(c)"
+              @click="requestRemoveCaptionFromDetail(c)"
               :disabled="captionDetailBusy"
               class="flex-shrink-0 inline-flex w-4 h-4 items-center justify-center rounded-full text-gray-400 hover:text-red-600 hover:bg-red-50 dark:hover:bg-red-900/30 disabled:opacity-40"
               :title="c.usageCount > 1
@@ -3478,6 +3534,22 @@ const isRefreshing = computed(() =>
 
     <!-- Image Preview Modal (Enlarged View) -->
     <ImagePreviewModal :state="previewState" :close="closePreview" :navigate="navigatePreview" />
+
+    <!-- Destructive-action confirmation (remove tag / remove caption ×2). One dialog
+         serves all three; `pendingAction` carries the copy and the call. -->
+    <ConfirmDialog
+      :open="pendingAction !== null"
+      :title="pendingAction?.title || ''"
+      :message="pendingAction?.message || ''"
+      :subject="pendingAction?.subject"
+      :confirm-label="pendingAction?.confirmLabel || 'Confirm'"
+      cancel-label="Cancel"
+      :busy="actionBusy"
+      variant="destructive"
+      @confirm="confirmAction"
+      @cancel="cancelAction"
+      @update:open="(v: boolean) => { if (!v) cancelAction() }"
+    />
   </div>
 </template>
 

@@ -36,6 +36,7 @@ import DialogFooter from '~/components/ui/DialogFooter.vue'
 import ImageAssignmentPanel from '~/components/gallery/ImageAssignmentPanel.vue'
 import AccessManagementPanel from '~/components/gallery/AccessManagementPanel.vue'
 import CaptionSelectorPanel from '~/components/gallery/CaptionSelectorPanel.vue'
+import ConfirmDialog from '~/components/ui/ConfirmDialog.vue'
 import GuestAccessMatrix from '~/components/gallery/GuestAccessMatrix.vue'
 import { useGalleryAccessDirectory } from '~/composables/useGalleryAccessDirectory'
 
@@ -251,32 +252,80 @@ async function handleSaveEdit() {
   }
 }
 
-// Delete gallery
-async function handleDelete(galleryId: number) {
-  if (!confirm('Are you sure you want to delete this gallery? This action cannot be undone.')) return
-  
-  try {
-    await deleteGallery(galleryId)
-    if (selectedGalleryId.value === galleryId) {
-      selectedGalleryId.value = null
-    }
-  } catch (e: any) {
-    alert(e.message || 'Failed to delete gallery')
+/**
+ * Pending destructive action.
+ *
+ * Both destructive actions here (delete gallery, remove image) differ only in their
+ * copy and the call they make, so one queued confirmation covers both rather than
+ * two independent dialog states drifting apart. `run` is the action the dialog's
+ * confirm button invokes.
+ */
+interface PendingAction {
+  title: string
+  message: string
+  subject?: string
+  confirmLabel: string
+  run: () => Promise<void>
+}
+
+const pendingAction = ref<PendingAction | null>(null)
+const actionBusy = ref(false)
+
+/** Ask for confirmation before deleting a gallery. */
+function requestDelete(galleryId: number) {
+  const gallery = galleries.value.find((g: Gallery) => g.id === galleryId)
+  pendingAction.value = {
+    title: 'Delete gallery?',
+    message: 'Permanently delete the gallery',
+    subject: gallery?.name,
+    confirmLabel: 'Delete gallery',
+    run: () => performDelete(galleryId),
   }
 }
 
-// Delete image from gallery
-async function handleDeleteImage(imageId: number) {
+async function performDelete(galleryId: number) {
+  await deleteGallery(galleryId)
+  if (selectedGalleryId.value === galleryId) {
+    selectedGalleryId.value = null
+  }
+}
+
+/** Ask for confirmation before removing an image from the gallery. */
+function requestDeleteImage(imageId: number) {
   if (!selectedGalleryId.value) return
-  if (!confirm('Remove this image from the gallery?')) return
-  
+  pendingAction.value = {
+    title: 'Remove image?',
+    message: 'Remove this image from the gallery.',
+    confirmLabel: 'Remove image',
+    run: () => performDeleteImage(imageId),
+  }
+}
+
+async function performDeleteImage(imageId: number) {
+  await $fetch(`/api/galleries/${selectedGalleryId.value}/images/${imageId}`, {
+    method: 'DELETE',
+  })
+  await refreshGalleryData()
+}
+
+function cancelAction() {
+  if (actionBusy.value) return
+  pendingAction.value = null
+}
+
+/** Run the queued action, holding the dialog open with a busy state until it settles. */
+async function confirmAction() {
+  const action = pendingAction.value
+  if (!action || actionBusy.value) return
+
+  actionBusy.value = true
   try {
-    await $fetch(`/api/galleries/${selectedGalleryId.value}/images/${imageId}`, {
-      method: 'DELETE',
-    })
-    await refreshGalleryData()
+    await action.run()
+    pendingAction.value = null
   } catch (e: any) {
-    alert(e.message || 'Failed to remove image')
+    alert(e.message || 'Action failed')
+  } finally {
+    actionBusy.value = false
   }
 }
 
@@ -556,7 +605,7 @@ function closeAccessManagement() {
                 <Pencil class="w-4 h-4 mr-2" />
                 Edit
               </Button>
-              <Button variant="outline" @click="handleDelete(selectedGallery.id)">
+              <Button variant="outline" @click="requestDelete(selectedGallery.id)">
                 <Trash2 class="w-4 h-4 mr-2" />
                 Delete
               </Button>
@@ -598,7 +647,7 @@ function closeAccessManagement() {
                   <Button size="sm" variant="secondary" @click.stop="openCaptionSelector(image)">
                     <Pencil class="w-3 h-3" />
                   </Button>
-                  <Button size="sm" variant="secondary" @click.stop="handleDeleteImage(image.id)">
+                  <Button size="sm" variant="secondary" @click.stop="requestDeleteImage(image.id)">
                     <Trash2 class="w-3 h-3" />
                   </Button>
                 </div>
@@ -807,6 +856,22 @@ function closeAccessManagement() {
         />
       </DialogContent>
     </Dialog>
+
+    <!-- Destructive-action confirmation (delete gallery / remove image). One dialog
+         serves both; `pendingAction` carries the copy and the call to make. -->
+    <ConfirmDialog
+      :open="pendingAction !== null"
+      :title="pendingAction?.title || ''"
+      :message="pendingAction?.message || ''"
+      :subject="pendingAction?.subject"
+      :confirm-label="pendingAction?.confirmLabel || 'Confirm'"
+      cancel-label="Cancel"
+      :busy="actionBusy"
+      variant="destructive"
+      @confirm="confirmAction"
+      @cancel="cancelAction"
+      @update:open="(v: boolean) => { if (!v) cancelAction() }"
+    />
   </div>
 </template>
 

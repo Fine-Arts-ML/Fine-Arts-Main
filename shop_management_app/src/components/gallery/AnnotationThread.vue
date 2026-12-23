@@ -85,6 +85,23 @@
     <div v-else class="px-4 py-3 border-t border-border bg-muted/30 text-center">
       <span class="text-xs text-muted-foreground italic">This thread is resolved — no further messages can be sent.</span>
     </div>
+
+    <!-- Resolve confirmation. Resolving is permanent, so the warning text matters;
+         the native confirm() carried it but was unstyled and could not show progress.
+         `default` variant, not destructive: resolving archives the thread rather than
+         deleting anything. -->
+    <ConfirmDialog
+      :open="showResolveConfirm"
+      title="Resolve this thread?"
+      message="The thread will be frozen and archived. No further messages can be sent, and this cannot be undone."
+      confirm-label="Resolve thread"
+      cancel-label="Cancel"
+      :busy="loading"
+      variant="default"
+      @confirm="performResolve"
+      @cancel="cancelResolve"
+      @update:open="(v: boolean) => { if (!v) cancelResolve() }"
+    />
   </div>
 </template>
 
@@ -92,6 +109,7 @@
 import { ref, computed, nextTick, watch, onMounted } from 'vue'
 import MessageBubble from './MessageBubble.vue'
 import MessageInput from './MessageInput.vue'
+import ConfirmDialog from '~/components/ui/ConfirmDialog.vue'
 import { useAnnotations } from '@/composables/useAnnotations'
 import { useAuth } from '@/composables/useAuth'
 
@@ -267,13 +285,27 @@ async function handleDeleteMessage(messageId: number) {
   }
 }
 
-async function confirmResolve() {
-  if (!confirm('Mark this thread as resolved? This is permanent — the thread will be frozen and archived.')) {
-    return
-  }
+/**
+ * Resolving a thread is permanent, so it is confirmed through the app's dialog rather
+ * than the native confirm() — which cannot carry the warning text or a busy state.
+ */
+const showResolveConfirm = ref(false)
+
+/** Open the confirmation dialog (previously the click resolved immediately). */
+function confirmResolve() {
+  showResolveConfirm.value = true
+}
+
+function cancelResolve() {
+  if (loading.value) return
+  showResolveConfirm.value = false
+}
+
+async function performResolve() {
   try {
     loading.value = true
     await resolveAnnotation(props.thread.id)
+    showResolveConfirm.value = false
     emit('update')
   } catch (err: any) {
     console.error('Failed to resolve thread:', err)
