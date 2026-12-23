@@ -1,13 +1,22 @@
 <script setup lang="ts">
-import type { TreeItem, SelectionState } from './FileBrowserTree.vue'
-import { computed } from 'vue'
-import { ChevronRight, ChevronDown, CheckSquare, CheckCircle2, Square, Circle, Minus, Folder, FolderOpen, ImageIcon, FileText, Loader2 } from 'lucide-vue-next'
+import type { TreeItem, SelectionState, CoverageFilterState } from './FileBrowserTree.vue'
+import FileCoverageIndicator from './FileCoverageIndicator.vue'
+import { computed, ref } from 'vue'
+import { ChevronRight, ChevronDown, CheckSquare, CheckCircle2, Circle, Minus, Folder, FolderOpen, ImageIcon, FileText, Loader2 } from 'lucide-vue-next'
 
 const props = defineProps<{
   item: TreeItem
   depth?: number
   searchQuery?: string
-  activeFilter?: string
+  /**
+   * Per-pipeline coverage constraints, owned by the parent.
+   *
+   * Each key is 'off' (no constraint), 'has' or 'lacks'. Held by FileBrowserTree
+   * so every row filters on one source of truth, and passed down the recursion
+   * rather than injected — the tree is not provide/inject anywhere else, and a
+   * prop is visible in the template.
+   */
+  coverageFilters?: Record<'tags' | 'caption' | 'description', CoverageFilterState>
 }>()
 
 const nodeDepth = computed(() => props.depth ?? 0)
@@ -17,14 +26,61 @@ const emit = defineEmits<{
   select: [item: TreeItem]
 }>()
 
+/**
+ * Thumbnail size, in CSS pixels.
+ *
+ * 20 rather than the 32 first tried: a tree row is already carrying a chevron,
+ * a checkbox, a name and a coverage underline, and at 32 the name was truncated
+ * to a few characters in the panel's default width. The proxy is asked for 2x
+ * (40) so the image stays sharp on a HiDPI display while occupying 20 CSS px.
+ */
+const THUMB_CSS = 20
+const THUMB_REQUEST = THUMB_CSS * 2
+
+/**
+ * Thumbnail state.
+ *
+ * A file Nextcloud cannot preview — every .tiff, see APP-DOCUMENTATION-AND-FINDINGS
+ * §8.6b — returns a 404 and then falls back to a server-side render, which can
+ * take seconds. If even that fails the row keeps the generic icon rather than
+ * showing a broken-image glyph, and the flag is kept so a re-render (collapse /
+ * expand) does not re-request a URL already known to be dead.
+ */
+const thumbnailFailed = ref(false)
+
+const previewUrl = computed(() =>
+  props.item.isImage
+    ? `/api/files/preview-proxy/${props.item.fileid}?x=${THUMB_REQUEST}&y=${THUMB_REQUEST}`
+    : ''
+)
+
+/**
+ * Does this row satisfy the coverage constraints?
+ *
+ * ANDs the active pills together, so "has tags" + "lacks caption" narrows to
+ * files that meet both. An inactive pill contributes nothing.
+ */
+function matchesCoverage(item: TreeItem): boolean {
+  const filters = props.coverageFilters
+  if (!filters) return true
+
+  const check = (state: CoverageFilterState, covered: boolean): boolean => {
+    if (state === 'has') return covered
+    if (state === 'lacks') return !covered
+    return true
+  }
+
+  return (
+    check(filters.tags, Boolean(item.coverage?.hasTags)) &&
+    check(filters.caption, Boolean(item.coverage?.hasCaption)) &&
+    check(filters.description, Boolean(item.coverage?.hasDescription))
+  )
+}
+
 // Filter helpers for TreeNode
-function matchesFilter(item: TreeItem, filter?: string): boolean {
-  const f = filter || 'all'
+function matchesFilter(item: TreeItem, filters?: Record<'tags' | 'caption' | 'description', CoverageFilterState>): boolean {
   if (item.type === 'file') {
-    if (f === 'tagged' && !item.isTagged) return false
-    if (f === 'untagged' && item.isTagged) return false
-    if (f === 'staged' && !item.isStaged) return false
-    if (f === 'in-review') return false
+    return matchesCoverage(item)
   }
   return true
 }
@@ -36,48 +92,54 @@ function matchesSearch(item: TreeItem, query?: string): boolean {
          item.path.toLowerCase().includes(q)
 }
 
-function isDirectoryVisible(item: TreeItem, query?: string, filter?: string): boolean {
-  if (item.type === 'file') return matchesFilter(item, filter) && matchesSearch(item, query)
-  
-  const f = filter || 'all'
-  if (!item.children) {
-    // No children loaded yet - only show if directory name matches search
-    return matchesSearch(item, query)
-  }
-  
-  const hasVisibleChildren = item.children.some(child =>
-    child.type === 'file' ? matchesFilter(child, filter) && matchesSearch(child, query) : isDirectoryVisible(child, query, filter)
-  )
-  
-  // When filter is not 'all', directory must have visible children
-  if (f !== 'all') {
-    return hasVisibleChildren
-  }
-  
-  // When filter is 'all', also show if directory name matches search
-  return hasVisibleChildren || matchesSearch(item, query)
+/**
+ * Mirrors FileBrowserTree.isDirectoryVisible — the two must agree, or the parent
+ * would count rows the child then hides.
+ *
+ * The "or my own name matches" escape hatch only applies while NO coverage filter
+ * is active. With one active the rule is strict: a folder containing no matching
+ * file is hidden, which is what stops the tree filling with empty folders when a
+ * filter narrows the set to a handful of files.
+ */
+function isCoverageFilterActive(filters?: Record<'tags' | 'caption' | 'description', CoverageFilterState>): boolean {
+  if (!filters) return false
+  return filters.tags !== 'off' || filters.caption !== 'off' || filters.description !== 'off'
 }
 
-function getVisibleChildren(item: TreeItem, query?: string, filter?: string): TreeItem[] {
+function isDirectoryVisible(item: TreeItem, query?: string, filters?: Record<'tags' | 'caption' | 'description', CoverageFilterState>): boolean {
+  if (item.type === 'file') return matchesFilter(item, filters) && matchesSearch(item, query)
+
+  const hasVisibleChildren = item.children
+    ? item.children.some(child =>
+        child.type === 'file' ? matchesFilter(child, filters) && matchesSearch(child, query) : isDirectoryVisible(child, query, filters)
+      )
+    // No children loaded — fall back to the name.
+    : false
+
+  if (hasVisibleChildren) return true
+
+  return !isCoverageFilterActive(filters) && matchesSearch(item, query)
+}
+
+function getVisibleChildren(item: TreeItem, query?: string, filters?: Record<'tags' | 'caption' | 'description', CoverageFilterState>): TreeItem[] {
   if (!item.children) return []
   return item.children.filter(child =>
-    child.type === 'file' ? matchesFilter(child, filter) && matchesSearch(child, query) : isDirectoryVisible(child, query, filter)
+    child.type === 'file' ? matchesFilter(child, filters) && matchesSearch(child, query) : isDirectoryVisible(child, query, filters)
   )
-}
-
-function formatFileSize(bytes: number): string {
-  if (bytes === 0) return '0 B'
-  if (bytes < 1024) return `${bytes} B`
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
-  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
 }
 </script>
 
 <template>
   <div>
     <!-- Node Row -->
+    <!--
+      items-center centres the chevron, checkbox, thumbnail and name column on one
+      line. The name column is a flex-col so its own contents stack predictably and
+      the block sits centred against the thumbnail rather than being pushed up by
+      baseline alignment.
+    -->
     <div
-      :class="['flex items-center gap-2 px-3 py-1.5 cursor-pointer transition-colors', item.selected ? 'bg-blue-50/50 dark:bg-blue-900/10' : 'hover:bg-gray-50 dark:hover:bg-gray-800']"
+      :class="['flex items-center gap-2 px-3 py-1 cursor-pointer transition-colors', item.selected ? 'bg-blue-50/50 dark:bg-blue-900/10' : 'hover:bg-gray-50 dark:hover:bg-gray-800']"
       :style="{ paddingLeft: `${nodeDepth * 16 + 12}px` }"
       @click="emit('select', item)"
     >
@@ -92,66 +154,82 @@ function formatFileSize(bytes: number): string {
       </button>
       <div v-else class="w-4 flex-shrink-0" />
 
-      <!-- Checkbox with selection state indicator -->
-            <template v-if="item.type === 'directory'">
-              <!-- Full selection: checked box -->
-              <CheckSquare v-if="item.selectionState === 'full'" class="w-4 h-4 text-blue-400 flex-shrink-0" />
-              <!-- Partial selection: indeterminate (minus sign) -->
-              <Minus v-else-if="item.selectionState === 'partial'" class="w-4 h-4 text-blue-400 flex-shrink-0" />
-              <!-- No selection: empty circle -->
-              <Circle v-else class="w-4 h-4 text-blue-400 flex-shrink-0" />
-            </template>
-            <component :is="item.selected ? CheckSquare : Circle" v-else class="w-4 h-4 text-blue-400 flex-shrink-0" />
+      <!--
+        Checkbox, icon and name share ONE column, and the coverage underline
+        spans the full width of that column. That is deliberate: the underline
+        then starts level with the selection box rather than level with the
+        thumbnail, so the three segments read as a rule under the whole entry.
 
-      <!-- Icon -->
-      <FolderOpen v-if="item.type === 'directory' && item.expanded" class="w-4 h-4 text-blue-400 flex-shrink-0" />
-      <Folder v-else-if="item.type === 'directory'" class="w-4 h-4 text-blue-400 flex-shrink-0" />
-      <ImageIcon v-else-if="item.isImage" class="w-4 h-4 text-purple-500 flex-shrink-0" />
-      <FileText v-else class="w-4 h-4 text-gray-400 flex-shrink-0" />
+        Indenting happens on the row (paddingLeft) and on the children wrapper, so
+        this column needs no indent of its own.
+      -->
+      <div class="min-w-0 flex-1 flex flex-col justify-center leading-tight">
+        <div class="flex items-center gap-2 min-w-0">
+          <!-- Checkbox with selection state indicator -->
+          <template v-if="item.type === 'directory'">
+            <!-- Full selection: checked box -->
+            <CheckSquare v-if="item.selectionState === 'full'" class="w-4 h-4 text-blue-400 flex-shrink-0" />
+            <!-- Partial selection: indeterminate (minus sign) -->
+            <Minus v-else-if="item.selectionState === 'partial'" class="w-4 h-4 text-blue-400 flex-shrink-0" />
+            <!-- No selection: empty circle -->
+            <Circle v-else class="w-4 h-4 text-blue-400 flex-shrink-0" />
+          </template>
+          <component :is="item.selected ? CheckSquare : Circle" v-else class="w-4 h-4 text-blue-400 flex-shrink-0" />
 
-      <!-- Name -->
-      <span class="text-sm text-gray-600 dark:text-gray-400 truncate">{{ item.name }}</span>
+          <!-- Icon or thumbnail -->
+          <template v-if="item.type === 'directory'">
+            <FolderOpen v-if="item.expanded" class="w-4 h-4 text-blue-400 flex-shrink-0" />
+            <Folder v-else class="w-4 h-4 text-blue-400 flex-shrink-0" />
+          </template>
+          <!--
+            A real miniature for pictures. `loading="lazy"` + `decoding="async"`
+            keep collapsed and off-screen rows from fetching pixels at all — the
+            tree holds every row's METADATA, but only what is actually in the DOM
+            asks for an image. See plans/assign-images-file-browser-uplift.md §5.
+          -->
+          <img
+            v-else-if="item.isImage && !thumbnailFailed"
+            :src="previewUrl"
+            :alt="item.name"
+            class="rounded object-cover flex-shrink-0 bg-gray-100 dark:bg-gray-700"
+            :style="{ width: `${THUMB_CSS}px`, height: `${THUMB_CSS}px` }"
+            loading="lazy"
+            decoding="async"
+            @error="thumbnailFailed = true"
+          />
+          <ImageIcon v-else-if="item.isImage" class="w-4 h-4 text-purple-500 flex-shrink-0" />
+          <FileText v-else class="w-4 h-4 text-gray-400 flex-shrink-0" />
 
-      <!-- Status Pills (files only) -->
-      <div v-if="item.type === 'file'" class="flex items-center gap-1 ml-auto flex-shrink-0">
-        <!-- Tagged Pill -->
-        <span
-          v-if="item.isTagged"
-          class="px-1.5 py-0.5 rounded-full text-[10px] font-medium bg-green-200 dark:bg-green-800 text-green-800 dark:text-green-200"
-        >
-          Tagged
-        </span>
-        <!-- Untagged Pill -->
-        <span
-          v-else
-          class="px-1.5 py-0.5 rounded-full text-[10px] font-medium bg-red-200 dark:bg-red-800 text-red-800 dark:text-red-200"
-        >
-          Untagged
-        </span>
-        <!-- Staged Pill (future feature) -->
-        <span
-          v-if="item.isStaged"
-          class="px-1.5 py-0.5 rounded-full text-[10px] font-medium bg-yellow-200 dark:bg-yellow-800 text-yellow-800 dark:text-yellow-200"
-        >
-          Staged
-        </span>
+          <span class="text-sm text-gray-600 dark:text-gray-400 truncate">{{ item.name }}</span>
+        </div>
+
+        <!--
+          Replaces the old Tagged/Untagged pill. Three fixed segments — tags,
+          caption, description — in the pipeline colours, so one glance says what
+          is attached. A file with none of the three draws nothing at all.
+
+          `ml-6` aligns the rule with the checkbox (chevron column 16px + gap 8px)
+          so it starts under the selection box rather than at the panel edge.
+        -->
+        <FileCoverageIndicator
+          v-if="item.type === 'file'"
+          :coverage="item.coverage"
+          variant="underline"
+          thickness="sm"
+          class="ml-6 mt-0.5"
+        />
       </div>
-
-      <!-- File info -->
-      <span v-if="item.type === 'file'" class="text-xs text-gray-400 dark:text-gray-500 ml-2 flex-shrink-0">
-        {{ formatFileSize(item.size) }}
-      </span>
     </div>
 
-    <!-- Children (recursive) - filtered by search and tag status -->
-    <div v-if="item.expanded && getVisibleChildren(item, searchQuery, activeFilter).length > 0" class="tree-children">
+    <!-- Children (recursive) - filtered by search and coverage -->
+    <div v-if="item.expanded && getVisibleChildren(item, searchQuery, coverageFilters).length > 0" class="tree-children">
       <TreeNode
-        v-for="child in getVisibleChildren(item, searchQuery, activeFilter)"
+        v-for="child in getVisibleChildren(item, searchQuery, coverageFilters)"
         :key="child.path"
         :item="child"
         :depth="nodeDepth + 1"
         :search-query="searchQuery"
-        :active-filter="activeFilter"
+        :coverage-filters="coverageFilters"
         @expand="emit('expand', $event)"
         @select="emit('select', $event)"
       />

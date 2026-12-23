@@ -3,9 +3,16 @@ import { ref, computed, watch, onMounted } from 'vue'
 import {
   Folder, FolderOpen, FileText, Image as ImageIcon,
   ChevronRight, ChevronDown, CheckSquare, CheckCircle2,
-  Loader2, Filter, Search,
+  Loader2, Search, Type, Sparkles,
 } from 'lucide-vue-next'
 import TreeNode from './TreeNode.vue'
+import {
+  COVERAGE_COLOR_VARS,
+  COVERAGE_LABELS,
+  COVERAGE_SEGMENT_ORDER,
+  COVERAGE_SHORT_LABELS,
+  type FileCoverage,
+} from '~/lib/pipeline-colors'
 
 export interface AccessibleFolder {
   path: string
@@ -14,6 +21,17 @@ export interface AccessibleFolder {
 }
 
 export type SelectionState = 'full' | 'partial' | 'none'
+
+/**
+ * One coverage pill's state.
+ *   'off'   — no constraint on this pipeline
+ *   'has'   — only files that HAVE it
+ *   'lacks' — only files that DON'T
+ */
+export type CoverageFilterState = 'off' | 'has' | 'lacks'
+
+/** The three pills, keyed by pipeline. */
+export type CoverageFilters = Record<'tags' | 'caption' | 'description', CoverageFilterState>
 
 export interface TreeItem {
   fileid: number | string
@@ -31,8 +49,14 @@ export interface TreeItem {
   hasChildren: boolean
   storageId?: number
   userId?: string
-  isTagged?: boolean
-  isStaged?: boolean
+  /**
+   * Tags / caption / description presence for this file.
+   *
+   * Supplied by /api/files/tree, which computes all three in the same query that
+   * returns the rows — so the filter pills and the underline indicator read the
+   * same answer and can never disagree. Directories have none.
+   */
+  coverage?: FileCoverage
 }
 
 const props = defineProps<{
@@ -47,144 +71,328 @@ const emit = defineEmits<{
   'update:selectedFiles': [files: Set<string>]
   'update:selectedFileIds': [ids: Set<number>]
   'scan': [paths: string[]]
+  /** @deprecated coverage pills replaced the single-select filter; kept so existing importers keep compiling */
   'filter-change': [filter: FileFilter]
   'proceed': []
 }>()
 
+/**
+ * @deprecated The single-select filter row was replaced by three coverage pills
+ * (`CoverageFilters`). The type is still exported because
+ * pages/tags-and-tagging/scan-files.vue imports it; remove both together when
+ * that importer is updated.
+ */
 export type FileFilter = 'all' | 'tagged' | 'untagged' | 'staged' | 'in-review'
-const activeFilter = ref<FileFilter>('all')
+
 const searchQuery = ref('')
+
+/** Fallback owner for synthesised directory nodes. The scope resolver is authoritative. */
+const DEFAULT_USER_ID = 'Tom'
 
 const rootFolders = ref<TreeItem[]>([])
 const loadingFolders = ref(false)
 const scanning = ref(false)
+const loadError = ref<string | null>(null)
+
+/**
+ * Search mode. 'name' filters the tree by filename; 'nlp' replaces the tree body
+ * with a flat ranked list from the natural-language index.
+ *
+ * NLP cannot sensibly filter a folder hierarchy — it returns a ranked, flat set
+ * of file ids — so rather than pretend otherwise the whole body switches.
+ */
+const searchMode = ref<'name' | 'nlp'>('name')
+
+/**
+ * The three coverage pills. Owned here so every row filters on one source of
+ * truth and passed down to TreeNode.
+ */
+const coverageFilters = ref<CoverageFilters>({ tags: 'off', caption: 'off', description: 'off' })
+
+/** off → has → lacks → off. */
+function cycleCoverageFilter(pipeline: 'tags' | 'caption' | 'description') {
+  const order: readonly CoverageFilterState[] = ['off', 'has', 'lacks'] as const
+  const current = coverageFilters.value[pipeline]
+  const index = order.indexOf(current)
+  // Explicit fallback rather than indexing the result: under
+  // noUncheckedIndexedAccess `order[n]` is `CoverageFilterState | undefined`,
+  // and an out-of-range current would otherwise assign undefined.
+  const next: CoverageFilterState = order[(index + 1) % order.length] ?? 'off'
+  coverageFilters.value[pipeline] = next
+}
+
+const activeCoverageFilterCount = computed(
+  () => Object.values(coverageFilters.value).filter(s => s !== 'off').length
+)
+
+function clearCoverageFilters() {
+  coverageFilters.value = { tags: 'off', caption: 'off', description: 'off' }
+}
 
 // Load accessible folders on mount
 onMounted(async () => {
-  console.log('[FileBrowserTree] onMounted - component mounted, loading folders...')
   await loadAccessibleFolders()
 })
 
 async function loadAccessibleFolders() {
-  console.log('[FileBrowserTree] loadAccessibleFolders - START: loading folders from API')
   loadingFolders.value = true
+  loadError.value = null
   try {
-    const result = await $fetch('/api/tags-and-tagging/accessible-folders', { method: 'GET' })
-    if (result.success && result.folders) {
-      console.log('[FileBrowserTree] loadAccessibleFolders - received', result.folders.length, 'folders from API')
-      rootFolders.value = result.folders.map((folder: AccessibleFolder) => {
-        const userId = folder.path.split('/')[0] || 'Tom'
-        return {
-          fileid: Date.now() + Math.random(),
-          name: folder.displayName.split('/').pop() || folder.displayName,
-          path: folder.path,
-          type: 'directory' as const,
-          size: 0,
-          mtime: 0,
-          isImage: false,
-          expanded: false,
-          selected: false,
-          hasChildren: true,
-          storageId: folder.storageId,
-          userId: userId,
-        }
-      })
-      console.log('[FileBrowserTree] loadAccessibleFolders - rootFolders created with', rootFolders.value.length, 'items, all selected=false')
-      await preloadChildren(rootFolders.value)
-      console.log('[FileBrowserTree] loadAccessibleFolders - preloadChildren complete')
-      
-      // After loading, try to restore persisted selection
-      const persistedPaths = restoreSelectedFoldersFromStorage()
-      if (persistedPaths && persistedPaths.length > 0) {
-        applyPersistedSelection(persistedPaths)
-      } else {
-        console.log('[FileBrowserTree] loadAccessibleFolders - no persisted selection to restore')
-      }
+    // ONE request for the entire tree.
+    //
+    // This used to walk the tree recursively, calling /list-files once per
+    // directory — 71 HTTP round-trips on this instance before the operator had
+    // clicked anything, each opening its own pg Pool. /api/files/tree returns
+    // every in-scope picture (with its coverage booleans) in a single scoped
+    // query, measured at ~11ms for 1,572 rows.
+    //
+    // The tree stays COMPLETE on purpose: the coverage filter has to see into
+    // collapsed folders, because captions and descriptions will not stay sparse
+    // in production. See plans/assign-images-file-browser-uplift.md §5c.
+    const [result] = await Promise.all([
+      $fetch<{ files: any[]; total: number }>('/api/files/tree'),
+      loadScopeRoots(),
+    ])
+
+    // Re-rooted at the configured scope so the synthetic `files` node — and any
+    // ancestor above the scope — is not shown. See reRootAtScope().
+    rootFolders.value = reRootAtScope(buildTreeFromRows(result?.files || []))
+
+    // Restore persisted selection
+    const persistedPaths = restoreSelectedFoldersFromStorage()
+    if (persistedPaths && persistedPaths.length > 0) {
+      applyPersistedSelection(persistedPaths)
     }
   } catch (error: any) {
-    console.error('[FileBrowserTree] loadAccessibleFolders - FAILED:', error)
+    console.error('[FileBrowserTree] loadAccessibleFolders FAILED:', error)
+    loadError.value = error?.statusMessage || error?.message || 'Failed to load files'
   } finally {
     loadingFolders.value = false
-    console.log('[FileBrowserTree] loadAccessibleFolders - DONE (loadingFolders=false)')
   }
 }
 
-async function preloadChildren(folders: TreeItem[]) {
-  for (const folder of folders) {
-    if (folder.hasChildren && !folder.children) {
-      await loadDirectoryChildren(folder, true) // Recursively load all descendants
+/**
+ * Assemble the flat row list into a folder tree.
+ *
+ * The endpoint returns one row per picture, each with its full internal path
+ * (`files/Bre/Artwork/folder/pic.jpg`). Directories are implied by those paths
+ * and are created on demand, so no separate directory rows are needed.
+ *
+ * Roots come from /api/tags-and-tagging/accessible-folders, which is the
+ * configured scope; a row whose path falls outside every root is ignored rather
+ * than shown, matching the old per-directory behaviour.
+ */
+function buildTreeFromRows(rows: any[]): TreeItem[] {
+  // Directory nodes are keyed by their internal path so parents and children
+  // meet in the same map.
+  const dirsByPath = new Map<string, TreeItem>()
+  const roots: TreeItem[] = []
+
+  const ensureDir = (internalPath: string, userId: string): TreeItem => {
+    const existing = dirsByPath.get(internalPath)
+    if (existing) return existing
+
+    const parentInternal = internalPath.includes('/')
+      ? internalPath.slice(0, internalPath.lastIndexOf('/'))
+      : ''
+
+    const node: TreeItem = {
+      fileid: internalPath,
+      name: internalPath.split('/').pop() || internalPath,
+      path: internalPath,
+      type: 'directory',
+      size: 0,
+      mtime: 0,
+      isImage: false,
+      children: [],
+      expanded: false,
+      selected: false,
+      selectionState: 'none',
+      hasChildren: true,
+      storageId: undefined,
+      userId,
     }
+
+    dirsByPath.set(internalPath, node)
+
+    if (parentInternal) {
+      // Recursively create the ancestor chain so a deep file never orphans.
+      const parent = ensureDir(parentInternal, userId)
+      if (!parent.children!.some(c => c.path === internalPath)) {
+        parent.children!.push(node)
+      }
+    } else {
+      roots.push(node)
+    }
+    return node
   }
-}
 
-async function loadDirectoryChildren(item: TreeItem, recursive = false) {
-  try {
-    const userId = item.userId || item.path.split('/')[0] || 'Tom'
-    const storageNumericId = item.storageId?.toString()
+  for (const row of rows) {
+    const path: string = row.path || ''
+    if (!path) continue
+    const slash = path.lastIndexOf('/')
+    const dirPath = slash > 0 ? path.slice(0, slash) : ''
+    if (!dirPath) continue
 
-    const result = await $fetch('/api/settings/rag-index/list-files', {
-      method: 'GET',
-      params: {
-        path: item.path,
-        userId: userId,
-        storageNumericId: storageNumericId,
+    const parent = ensureDir(dirPath, DEFAULT_USER_ID)
+
+    parent.children!.push({
+      fileid: row.fileid,
+      name: row.name,
+      path,
+      type: 'file',
+      size: row.size || 0,
+      mtime: row.mtime || 0,
+      mimeType: row.mimeType,
+      isImage: Boolean(row.mimeType?.startsWith('image/')),
+      expanded: false,
+      selected: false,
+      hasChildren: false,
+      coverage: {
+        hasTags: Boolean(row.hasTags),
+        hasCaption: Boolean(row.hasCaption),
+        hasDescription: Boolean(row.hasDescription),
       },
     })
+  }
 
-    if (result) {
-      const directories = (result.directories || []).map((dir: any) => ({
-        fileid: dir.fileid,
-        name: dir.name,
-        path: `${item.path}/${dir.name}`,
-        type: 'directory' as const,
-        size: 0,
-        mtime: dir.mtime,
-        isImage: false,
-        expanded: false,
-        selected: false,
-        hasChildren: true,
-        storageId: item.storageId,
-        userId: userId,
-      }))
+  // Sort folders before files within each parent, as the old listing did.
+  const sortChildren = (items: TreeItem[]) => {
+    items.sort((a, b) => {
+      if (a.type !== b.type) return a.type === 'directory' ? -1 : 1
+      return a.name.localeCompare(b.name)
+    })
+    for (const item of items) {
+      if (item.children) sortChildren(item.children)
+    }
+  }
+  sortChildren(roots)
 
-      const files = (result.files || []).map((file: any) => ({
-        fileid: file.fileid,
-        name: file.name,
-        path: `${item.path}/${file.name}`,
-        type: 'file' as const,
-        size: file.size,
-        mtime: file.mtime,
-        mimeType: file.mime_type,
-        isImage: file.mime_type?.startsWith('image/'),
-        isTagged: (file.tagCount || 0) > 0,
-        isStaged: false, // Reserved for future feature
-        expanded: false,
-        selected: false,
-        hasChildren: false,
-      }))
+  return roots
+}
 
-      item.children = [...directories, ...files]
+/**
+ * The internal-path prefixes of the configured scope, shortest first.
+ *
+ * `oc_filecache.path` always begins with `files` — Nextcloud's internal convention
+ * maps `/Tom/Bre/Artwork` to `files/Bre/Artwork` — so building a tree straight from
+ * paths yields a single meaningless root named "files" above the folders the
+ * operator recognises.
+ *
+ * The configured scope already knows where the tree should start: App Settings →
+ * Browse holds `/Tom/Bre/Artwork` and `…/Tiff_16Bit`, i.e. `files/Bre/Artwork` and
+ * `files/Malerei Hochauflösende bilder/…`. Those are the real roots.
+ *
+ * An earlier attempt collapsed single-child directories away instead. That was
+ * wrong: it promoted `Bre` into `files`' place but left `Bre` itself as a node, so
+ * the wrapper merely moved down a level rather than disappearing.
+ */
+const scopeRootPrefixes = ref<string[]>([])
 
-      // Recursively load children for all subdirectories if requested
-      if (recursive) {
-        for (const dir of directories) {
-          const dirItem = item.children?.find(c => c.path === dir.path)
-          if (dirItem) {
-            await loadDirectoryChildren(dirItem, true)
+/** Internal prefix for a FRONTEND configured path, matching the server's mapping. */
+function frontendToInternalPrefix(frontendPath: string): string {
+  const parts = (frontendPath || '').split('/').filter(Boolean)
+  const subPath = parts.slice(1).join('/')
+  return subPath ? `files/${subPath}` : 'files'
+}
+
+async function loadScopeRoots() {
+  try {
+    const result = await $fetch<{ success: boolean; folders?: AccessibleFolder[] }>(
+      '/api/tags-and-tagging/accessible-folders'
+    )
+    if (!result?.success || !Array.isArray(result.folders)) return
+
+    // `new Set(...)` over a mapped array loses the element type here, so the
+    // collection is declared explicitly rather than inferred.
+    const prefixes = new Set<string>()
+    for (const folder of result.folders) {
+      const prefix = frontendToInternalPrefix((folder?.path || '').trim())
+      if (prefix) prefixes.add(prefix)
+    }
+
+    // Shallowest scope first, so the outermost configured folder leads.
+    scopeRootPrefixes.value = Array.from(prefixes).sort(
+      (a, b) => a.split('/').length - b.split('/').length
+    )
+  } catch (error) {
+    // Non-fatal: the tree still builds, it just keeps the raw `files` root.
+    console.warn('[FileBrowserTree] Could not load scope roots:', error)
+  }
+}
+
+/**
+ * Re-root the tree at the configured scope.
+ *
+ * The scope in App Settings → Browse names a folder such as
+ * `/Tom/Bre/Artwork`. That is where the TOOLING reads from, but it is not where the
+ * operator wants to start browsing: the tree should begin one level UP, at
+ * `Bre` and `Malerei Hochauflösende bilder`, so the sibling folders inside each
+ * scope are visible rather than hidden behind a node named after the scope itself.
+ *
+ * So each scope is lifted by one directory. Guarded on the parent existing, and on
+ * the result still covering the scope, so a scope configured at the very top of the
+ * tree is never lifted past its own root.
+ */
+function reRootAtScope(roots: TreeItem[]): TreeItem[] {
+  const prefixes = scopeRootPrefixes.value
+  if (prefixes.length === 0) return roots
+
+  const findByPath = (items: TreeItem[], path: string): TreeItem | null => {
+    for (const item of items) {
+      if (item.path === path) return item
+      if (item.children) {
+        const found = findByPath(item.children, path)
+        if (found) return found
+      }
+    }
+    return null
+  }
+
+  const reRooted: TreeItem[] = []
+
+  for (const prefix of prefixes) {
+    // Walk down from the prefix as far as the tree allows, so a scope deeper than
+    // `files` still resolves to its own folder.
+    let node: TreeItem | null = findByPath(roots, prefix)
+
+    if (!node) {
+      // The prefix may itself be an ancestor with no node of its own; take its
+      // nearest single descendant directory instead.
+      const allDirs: TreeItem[] = []
+      const collect = (items: TreeItem[]) => {
+        for (const item of items) {
+          if (item.type === 'directory') {
+            allDirs.push(item)
+            if (item.children) collect(item.children)
           }
         }
       }
+      collect(roots)
+      node = allDirs.find(d => d.path.startsWith(`${prefix}/`)) || null
     }
-  } catch (error: any) {
-    console.error(`Failed to load children for ${item.path}:`, error)
+
+    // Lift one level, when there is a parent to lift to.
+    const parentPath = node?.path.includes('/')
+      ? node.path.slice(0, node.path.lastIndexOf('/'))
+      : ''
+    const parent = parentPath ? findByPath(roots, parentPath) : null
+    const chosen = parent || node
+
+    if (chosen && !reRooted.some(r => r.path === chosen.path)) {
+      reRooted.push(chosen)
+    }
   }
+
+  return reRooted.length > 0 ? reRooted : roots
 }
 
-async function toggleExpand(item: TreeItem) {
+/**
+ * Expansion no longer fetches anything: the whole tree arrives in one response,
+ * so a folder's children are always already present.
+ */
+function toggleExpand(item: TreeItem) {
   item.expanded = !item.expanded
-  if (item.expanded && item.hasChildren && !item.children) {
-    await loadDirectoryChildren(item, true) // Recursively load all descendants
-  }
 }
 
 function toggleItemSelection(item: TreeItem) {
@@ -487,31 +695,31 @@ function handleProceed() {
   emit('proceed')
 }
 
-function handleFilterChange(filter: FileFilter) {
-  activeFilter.value = filter
-  emit('filter-change', filter)
-}
-
+/**
+ * "N of M" over the rows the filters currently allow.
+ *
+ * Counted over the whole loaded tree, not just what is expanded: the tree holds
+ * every in-scope row, so this is a corpus-wide answer rather than a "loaded so
+ * far" one. That is the point of keeping the tree complete.
+ */
 const filteredCount = computed(() => {
-  let count = 0
-  let taggedCount = 0
-  let untaggedCount = 0
-  
+  let visible = 0
+  let total = 0
+
   function countItems(items: TreeItem[]) {
     for (const item of items) {
       if (item.type === 'file') {
-        count++
-        if (item.isTagged) taggedCount++
-        else untaggedCount++
+        total++
+        if (matchesFilter(item)) visible++
       }
       if (item.children && item.type === 'directory') {
         countItems(item.children)
       }
     }
   }
-  
+
   countItems(rootFolders.value)
-  return { total: count, tagged: taggedCount, untagged: untaggedCount }
+  return { visible, total }
 })
 
 const selectedCount = computed(() => {
@@ -530,16 +738,29 @@ const selectedCount = computed(() => {
   return count
 })
 
+/**
+ * Does this row satisfy the active coverage pills?
+ *
+ * Active pills AND together, so "has tags" + "lacks caption" narrows to files
+ * meeting both. An inactive pill contributes nothing.
+ */
+function matchesCoverage(item: TreeItem): boolean {
+  if (item.type !== 'file') return true
+  const check = (state: CoverageFilterState, covered: boolean): boolean => {
+    if (state === 'has') return covered
+    if (state === 'lacks') return !covered
+    return true
+  }
+  return (
+    check(coverageFilters.value.tags, Boolean(item.coverage?.hasTags)) &&
+    check(coverageFilters.value.caption, Boolean(item.coverage?.hasCaption)) &&
+    check(coverageFilters.value.description, Boolean(item.coverage?.hasDescription))
+  )
+}
+
 // Check if a file item matches the current filter criteria
 function matchesFilter(item: TreeItem): boolean {
-  const filter = activeFilter.value
-  if (item.type === 'file') {
-    if (filter === 'tagged' && !item.isTagged) return false
-    if (filter === 'untagged' && item.isTagged) return false
-    if (filter === 'staged' && !item.isStaged) return false
-    if (filter === 'in-review') return false
-  }
-  return true
+  return matchesCoverage(item)
 }
 
 // Check if an item matches the search query
@@ -550,29 +771,35 @@ function matchesSearch(item: TreeItem): boolean {
          item.path.toLowerCase().includes(query)
 }
 
-// Check if a directory should be visible (matches search or has visible children)
-// When filter is not 'all', directories must contain files matching the filter to be visible
+/** True when any coverage pill constrains the result set. */
+const isCoverageFilterActive = computed(() => activeCoverageFilterCount.value > 0)
+
+/**
+ * Check if a directory should be visible.
+ *
+ * A directory is visible when it CONTAINS something that matches. The extra
+ * "or my own name matches" escape hatch only applies while no coverage filter is
+ * active — otherwise it defeats the filter entirely: a folder holding no matching
+ * files still matched on its own name (or, with an empty search box, matched
+ * everything), so the tree filled with empty folders and the matching files were
+ * buried. That is exactly the clutter this was reported for.
+ *
+ * With a filter active the rule is strict: no matching file anywhere inside, no
+ * folder.
+ */
 function isDirectoryVisible(item: TreeItem): boolean {
   if (item.type === 'file') return matchesFilter(item) && matchesSearch(item)
-  
-  // For directories: visible only if it has children that match the filter
-  if (!item.children) {
-    // No children loaded yet - only show if directory name matches search
-    // (filter can't be applied without loading children)
-    return matchesSearch(item)
-  }
-  
+
+  if (!item.children) return matchesSearch(item)
+
   const hasVisibleChildren = item.children.some(child =>
     child.type === 'file' ? matchesFilter(child) && matchesSearch(child) : isDirectoryVisible(child)
   )
-  
-  // If filter is not 'all', directory must have visible children
-  if (activeFilter.value !== 'all') {
-    return hasVisibleChildren
-  }
-  
-  // If filter is 'all', also show if directory name matches search
-  return hasVisibleChildren || matchesSearch(item)
+
+  if (hasVisibleChildren) return true
+
+  // Only fall back to a name match when nothing is being filtered on.
+  return !isCoverageFilterActive.value && matchesSearch(item)
 }
 
 // Computed filtered list that preserves reactive object references
@@ -583,74 +810,144 @@ const filteredFolders = computed(() => {
   return rootFolders.value.filter(item => isDirectoryVisible(item))
 })
 
-function formatFileSize(bytes: number): string {
-  if (bytes === 0) return '0 B'
-  if (bytes < 1024) return `${bytes} B`
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
-  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
-}
+/**
+ * The three coverage pills, in pipeline order, with the colour each one borrows.
+ * Rendered from data so adding a pipeline later is one table entry, not new markup.
+ *
+ * `segments` mirrors the row underline — three fixed thirds, the active one
+ * lit — so the swatch inside a pill is the same shape the operator is looking
+ * for beneath the file names.
+ */
+const coveragePills = computed(() =>
+  COVERAGE_SEGMENT_ORDER.map(pipeline => {
+    const state = coverageFilters.value[pipeline]
+    return {
+      pipeline,
+      label: COVERAGE_SHORT_LABELS[pipeline],
+      fullName: COVERAGE_LABELS[pipeline],
+      color: COVERAGE_COLOR_VARS[pipeline],
+      state,
+      /**
+        The same three segments a FILE row draws, in the same order and colours.
 
-function formatDate(timestamp: number): string {
-  if (!timestamp) return ''
-  return new Date(timestamp).toLocaleDateString()
-}
+        This pill's own pipeline is lit at full strength and the other two sit
+        faint, so the pill reads as "this is the Tags segment" the moment it is
+        drawn — independent of whether a filter is active. That is the whole point
+        of underlining rather than filling: identification no longer depends on
+        state.
+      */
+      segments: COVERAGE_SEGMENT_ORDER.map(key => ({
+        key,
+        color: COVERAGE_COLOR_VARS[key],
+        emphasis: key === pipeline ? 1 : 0.3,
+      })),
+    }
+  })
+)
 </script>
 
 <template>
   <div class="flex flex-col h-full">
     <!-- Toolbar -->
-    <div class="flex items-center gap-2 flex-wrap pb-3">
-      <!-- Search -->
-      <div class="relative flex-1 min-w-[200px]">
-        <Search class="w-4 h-4 absolute left-2.5 top-1/2 -translate-y-1/2 text-gray-400" />
-        <input
-          v-model="searchQuery"
-          type="text"
-          placeholder="Search folders..."
-          class="w-full pl-9 pr-3 py-1.5 text-sm bg-white dark:bg-gray-800 border border-gray-300 dark:border-gray-600 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent"
-        />
+    <div class="space-y-2 pb-3">
+      <!-- Search mode + box -->
+      <div class="flex items-center gap-2 flex-wrap">
+        <!--
+          Name, or the natural-language index. NLP returns a flat ranked set of
+          file ids, which cannot filter a folder hierarchy, so it drives a
+          different body rather than pretending to narrow the tree.
+        -->
+        <div class="flex rounded-md border border-gray-300 dark:border-gray-600 overflow-hidden flex-shrink-0">
+          <button
+            @click="searchMode = 'name'"
+            :class="['px-2 py-1.5 text-xs flex items-center gap-1 transition-colors', searchMode === 'name' ? 'bg-blue-600 text-white' : 'bg-white dark:bg-gray-800 text-gray-600 dark:text-gray-400 hover:bg-gray-50 dark:hover:bg-gray-700']"
+            title="Search by filename"
+          >
+            <Type class="w-3.5 h-3.5" />
+            Name
+          </button>
+          <button
+            @click="searchMode = 'nlp'"
+            :class="['px-2 py-1.5 text-xs flex items-center gap-1 border-l border-gray-300 dark:border-gray-600 transition-colors', searchMode === 'nlp' ? 'bg-blue-600 text-white' : 'bg-white dark:bg-gray-800 text-gray-600 dark:text-gray-400 hover:bg-gray-50 dark:hover:bg-gray-700']"
+            title="Search by meaning across the natural-language index"
+          >
+            <Sparkles class="w-3.5 h-3.5" />
+            Natural language
+          </button>
+        </div>
+
+        <div class="relative flex-1 min-w-[180px]">
+          <Search class="w-4 h-4 absolute left-2.5 top-1/2 -translate-y-1/2 text-gray-400" />
+          <input
+            v-model="searchQuery"
+            type="text"
+            :placeholder="searchMode === 'nlp' ? 'Describe what you are looking for…' : 'Search folders and files…'"
+            class="w-full pl-9 pr-3 py-1.5 text-sm bg-white dark:bg-gray-800 border border-gray-300 dark:border-gray-600 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent"
+          />
+        </div>
       </div>
 
-      <!-- Filters -->
-      <div class="flex items-center gap-1 flex-wrap">
-        <Filter class="w-4 h-4 text-gray-400 flex-shrink-0" />
+      <!--
+        Coverage filters, underlined the same way the file names are.
+
+        The pills replace the old All / Tagged / Untagged / Staged / In Review
+        row — whose Staged and In Review buttons were hard-coded `opacity-60`
+        with a permanent 0 badge and never worked; no code ever set isStaged.
+
+        WHY THE PILL IS UNDERLINED RATHER THAN COLOURED
+        ------------------------------------------------
+        Filling the pill with its colour made identification depend on STATE: an
+        inactive pill was grey, so the colour legend only existed once you had
+        already worked out which colour meant what. Underlining the label decouples
+        the two — the underline is always the pipeline's own colour regardless of
+        whether a filter is active, and the state is carried separately by the
+        check/cross mark and the border.
+
+        The result is that a pill and a file name now use the SAME encoding: the
+        segment under "Tags" is the tags segment under every file.
+      -->
+      <div class="flex items-center gap-2 flex-wrap">
         <button
-          @click="handleFilterChange('all')"
-          :class="['px-2 py-1 text-xs rounded transition-colors flex items-center gap-1', activeFilter === 'all' ? 'bg-blue-100 dark:bg-blue-900 text-blue-700 dark:text-blue-300' : 'bg-gray-100 dark:bg-gray-700 text-gray-600 dark:text-gray-400 hover:bg-gray-200 dark:hover:bg-gray-600']"
+          v-for="pill in coveragePills"
+          :key="pill.pipeline"
+          @click="cycleCoverageFilter(pill.pipeline)"
+          :title="`${pill.fullName} — click to filter. Currently: ${pill.state}`"
+          class="px-1.5 pt-1 pb-1.5 text-xs rounded-md border transition-colors flex flex-col items-stretch"
+          :class="pill.state === 'off'
+            ? 'bg-transparent border-transparent text-gray-600 dark:text-gray-400 hover:bg-gray-100 dark:hover:bg-gray-700'
+            : pill.state === 'has'
+              ? 'bg-transparent border-current'
+              : 'bg-transparent border-dashed border-current'"
+          :style="pill.state !== 'off' ? { color: pill.color } : {}"
         >
-          All
-          <span class="px-1.5 py-0.5 rounded-full text-[10px]">{{ filteredCount.total }}</span>
+          <span class="flex items-center gap-1 leading-none">
+            {{ pill.label }}
+            <!-- State is signalled by the mark, not by colour, so it survives both themes -->
+            <span v-if="pill.state !== 'off'" class="text-[10px] opacity-90">
+              {{ pill.state === 'has' ? '\u2713' : '\u2715' }}
+            </span>
+          </span>
+
+          <!-- The same three segments as a file's underline: tags, caption, description -->
+          <span class="flex w-full rounded-full overflow-hidden mt-1" style="height: 3px">
+            <span
+              v-for="seg in pill.segments"
+              :key="seg.key"
+              class="flex-1"
+              :style="{ backgroundColor: seg.color, opacity: seg.emphasis }"
+            />
+          </span>
         </button>
+
+        <span class="text-xs text-gray-500 dark:text-gray-400">
+          {{ filteredCount.visible }} of {{ filteredCount.total }} files
+        </span>
         <button
-          @click="handleFilterChange('tagged')"
-          :class="['px-2 py-1 text-xs rounded transition-colors flex items-center gap-1', activeFilter === 'tagged' ? 'bg-green-100 dark:bg-green-900 text-green-700 dark:text-green-300' : 'bg-gray-100 dark:bg-gray-700 text-gray-600 dark:text-gray-400 hover:bg-gray-200 dark:hover:bg-gray-600']"
+          v-if="activeCoverageFilterCount > 0"
+          @click="clearCoverageFilters"
+          class="text-xs text-blue-600 dark:text-blue-400 hover:underline"
         >
-          Tagged
-          <span class="px-1.5 py-0.5 rounded-full bg-green-200 dark:bg-green-800 text-green-800 dark:text-green-200 text-[10px]">{{ filteredCount.tagged }}</span>
-        </button>
-        <button
-          @click="handleFilterChange('untagged')"
-          :class="['px-2 py-1 text-xs rounded transition-colors flex items-center gap-1', activeFilter === 'untagged' ? 'bg-red-100 dark:bg-red-900 text-red-700 dark:text-red-300' : 'bg-gray-100 dark:bg-gray-700 text-gray-600 dark:text-gray-400 hover:bg-gray-200 dark:hover:bg-gray-600']"
-        >
-          Untagged
-          <span class="px-1.5 py-0.5 rounded-full bg-red-200 dark:bg-red-800 text-red-800 dark:text-red-200 text-[10px]">{{ filteredCount.untagged }}</span>
-        </button>
-        <button
-          v-if="!hideStagedFilter"
-          @click="handleFilterChange('staged')"
-          :class="['px-2 py-1 text-xs rounded transition-colors flex items-center gap-1 opacity-60', activeFilter === 'staged' ? 'bg-yellow-100 dark:bg-yellow-900 text-yellow-700 dark:text-yellow-300' : 'bg-gray-100 dark:bg-gray-700 text-gray-600 dark:text-gray-400 hover:bg-gray-200 dark:hover:bg-gray-600']"
-          title="Coming soon"
-        >
-          Staged
-          <span class="px-1.5 py-0.5 rounded-full bg-yellow-200 dark:bg-yellow-800 text-yellow-800 dark:text-yellow-200 text-[10px]">0</span>
-        </button>
-        <button
-          @click="handleFilterChange('in-review')"
-          :class="['px-2 py-1 text-xs rounded transition-colors flex items-center gap-1 opacity-60', activeFilter === 'in-review' ? 'bg-orange-100 dark:bg-orange-900 text-orange-700 dark:text-orange-300' : 'bg-gray-100 dark:bg-gray-700 text-gray-600 dark:text-gray-400 hover:bg-gray-200 dark:hover:bg-gray-600']"
-          title="Coming soon"
-        >
-          In Review
-          <span class="px-1.5 py-0.5 rounded-full bg-orange-200 dark:bg-orange-800 text-orange-800 dark:text-orange-200 text-[10px]">0</span>
+          Clear
         </button>
       </div>
     </div>
@@ -661,6 +958,24 @@ function formatDate(timestamp: number): string {
         <Loader2 class="w-8 h-8 animate-spin text-blue-500 mx-auto mb-2" />
         <p class="text-sm text-gray-500 dark:text-gray-400">Loading folders...</p>
       </div>
+    </div>
+
+    <!--
+      Error state, kept distinct from the empty state on purpose: a failed fetch
+      used to render as "No folders available yet", which reads as "there is
+      nothing here" rather than "this did not work". APP-DOCUMENTATION-AND-FINDINGS
+      §8.5 records the same conflation hiding a broken /linked-files.
+    -->
+    <div v-else-if="loadError" class="flex flex-col items-center justify-center py-8 text-center">
+      <FileText class="w-10 h-10 text-red-400 mb-3" />
+      <p class="text-sm text-gray-700 dark:text-gray-300">Could not load files</p>
+      <p class="text-xs text-gray-500 dark:text-gray-400 mt-1 max-w-sm">{{ loadError }}</p>
+      <button
+        @click="loadAccessibleFolders"
+        class="mt-3 px-3 py-1.5 text-xs rounded-lg bg-blue-600 text-white hover:bg-blue-700 transition-colors"
+      >
+        Try again
+      </button>
     </div>
 
     <!-- Empty State -->
@@ -693,7 +1008,7 @@ function formatDate(timestamp: number): string {
             :item="folder"
             :depth="0"
             :search-query="searchQuery"
-            :active-filter="activeFilter"
+            :coverage-filters="coverageFilters"
             @expand="toggleExpand($event)"
             @select="toggleItemSelection($event)"
           />

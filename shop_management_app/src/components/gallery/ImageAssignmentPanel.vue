@@ -1,16 +1,26 @@
 <script setup lang="ts">
-import { ref, computed, watch, onMounted, nextTick } from 'vue'
+import { ref, reactive, computed, watch, onMounted, onUnmounted, nextTick } from 'vue'
+import { useRagSearch } from '~/composables/useRagSearch'
 import {
   Search, X, Plus, Image as ImageIcon, Loader2, Pencil,
   ChevronRight, Folder, FolderOpen,
   ArrowUp, ArrowDown, ArrowLeftRight,
-  LayoutGrid,
+  LayoutGrid, Type, Sparkles,
 } from 'lucide-vue-next'
+import FileCoverageIndicator from '../FileCoverageIndicator.vue'
+import {
+  COVERAGE_COLOR_VARS,
+  COVERAGE_LABELS,
+  COVERAGE_SEGMENT_ORDER,
+  COVERAGE_SHORT_LABELS,
+} from '~/lib/pipeline-colors'
 import Button from '../ui/Button.vue'
 import Input from '../ui/Input.vue'
 import ImagePreviewModal from '../ImagePreviewModal.vue'
-import FileBrowserTree, { type AccessibleFolder } from '../FileBrowserTree.vue'
+import PanelResizer from '../PanelResizer.vue'
+import FileBrowserTree, { type AccessibleFolder, type CoverageFilters, type CoverageFilterState } from '../FileBrowserTree.vue'
 import CaptionSelectorPanel from './CaptionSelectorPanel.vue'
+import type { FileCoverage } from '~/lib/pipeline-colors'
 import { useImagePreview } from '~/composables/useImagePreview'
 import { useGalleryLayout } from '~/composables/useGalleryLayout'
 import type { GalleryImage, GalleryImageCaption } from '~/composables/useGalleries'
@@ -59,6 +69,30 @@ function handleCaptionsUpdate(captions: GalleryImageCaption[]) {
 // View mode: 'tree' or 'cards'
 const viewMode = ref<'tree' | 'cards'>('tree')
 
+/**
+ * Width of the left (file browser) panel, in pixels.
+ */
+const LEFT_PANEL_WIDTH_KEY = 'assignImages.leftPanelWidth'
+const DEFAULT_LEFT_PANEL_WIDTH = 384
+const leftPanelWidth = ref<number>(DEFAULT_LEFT_PANEL_WIDTH)
+
+onMounted(() => {
+  try {
+    const stored = Number(localStorage.getItem(LEFT_PANEL_WIDTH_KEY))
+    if (Number.isFinite(stored) && stored >= 260) leftPanelWidth.value = stored
+  } catch {
+    // Storage can be unavailable (private mode); the default layout still works.
+  }
+})
+
+watch(leftPanelWidth, (width) => {
+  try {
+    localStorage.setItem(LEFT_PANEL_WIDTH_KEY, String(Math.round(width)))
+  } catch {
+    // Ignore: a failed persist must not break the drag.
+  }
+})
+
 // Column layout control for card view (1-6 columns)
 const { columns: columnCount, setColumns: setColumnCount } = useGalleryLayout(4)
 
@@ -70,17 +104,92 @@ function handleColumnInputChange(event: Event) {
 
 // Search
 const searchQuery = ref('')
+const searchMode = ref<'name' | 'nlp'>('name')
 
 // Tree view - selected file IDs from FileBrowserTree (numeric IDs from oc_filecache.fileid)
 const treeSelectedFileIds = ref<Set<number>>(new Set())
 
 // Card view state
 const cardSelectedFiles = ref<Set<number>>(new Set())
-const cardImages = ref<Array<{ fileId: number; fileName: string; previewUrl?: string }>>([])
+interface CardImage {
+  fileId: number
+  fileName: string
+  previewUrl?: string
+  coverage?: FileCoverage
+}
+
+const cardImages = ref<CardImage[]>([])
 const cardLoading = ref(false)
 const cardHasMore = ref(true)
 const cardOffset = ref(0)
 const CARD_LIMIT = 48
+const cardTotal = ref<number | null>(null)
+
+/** Coverage pills for the card view. */
+const cardCoverageFilters = ref<CoverageFilters>({ tags: 'off', caption: 'off', description: 'off' })
+
+/**
+ * Which card previews have finished loading.
+ *
+ * Drives the placeholder tile: while a preview is in flight — and permanently for
+ * one that 404s or renders slowly — the card shows a muted icon rather than an
+ * empty hole, so the grid stays legible instead of appearing to break while the
+ * previews stream in behind it.
+ */
+const loadedPreviews = reactive<Record<number, boolean>>({})
+
+function markPreviewLoaded(fileId: number, ok: boolean) {
+  loadedPreviews[fileId] = ok
+}
+
+/** off → has → lacks → off, matching the tree's cycle. */
+function cycleCardCoverageFilter(pipeline: 'tags' | 'caption' | 'description') {
+  const order: readonly CoverageFilterState[] = ['off', 'has', 'lacks'] as const
+  const index = order.indexOf(cardCoverageFilters.value[pipeline])
+  const next: CoverageFilterState = order[(index + 1) % order.length] ?? 'off'
+  cardCoverageFilters.value[pipeline] = next
+}
+
+const activeCardCoverageCount = computed(
+  () => Object.values(cardCoverageFilters.value).filter(s => s !== 'off').length
+)
+
+function clearCardCoverageFilters() {
+  cardCoverageFilters.value = { tags: 'off', caption: 'off', description: 'off' }
+}
+
+/**
+ * The three pills, in pipeline order, each underlined with the same three segments
+ * a card and a tree row carry. Built from the shared table so the encoding cannot
+ * drift from the indicator it is explaining.
+ */
+const coveragePills = computed(() =>
+  COVERAGE_SEGMENT_ORDER.map(pipeline => {
+    const state = cardCoverageFilters.value[pipeline]
+    return {
+      pipeline,
+      label: COVERAGE_SHORT_LABELS[pipeline],
+      fullName: COVERAGE_LABELS[pipeline],
+      color: COVERAGE_COLOR_VARS[pipeline],
+      state,
+      segments: COVERAGE_SEGMENT_ORDER.map(key => ({
+        key,
+        color: COVERAGE_COLOR_VARS[key],
+        emphasis: key === pipeline ? 1 : 0.3,
+      })),
+    }
+  })
+)
+
+/**
+ * Debounce timer for the search box.
+ */
+let searchDebounceTimer: ReturnType<typeof setTimeout> | null = null
+
+/**
+ * Aborts an in-flight card search.
+ */
+let cardSearchController: AbortController | null = null
 
 // Right panel (gallery images) state
 const galleryImages = ref([...props.currentImages])
@@ -112,34 +221,106 @@ function handleTreeSelectionChange(fileIds: Set<number>) {
 }
 
 // Card view functions - load images from API
+
+/**
+ * Coverage for the cards currently loaded.
+ *
+ * The card view is PAGINATED, so it cannot use the tree's full-set coverage — it
+ * asks for one page's ids instead. Keyed by fileId as a string, which is how JSON
+ * object keys arrive regardless of the numeric type sent.
+ */
+const cardCoverage = ref<Record<string, FileCoverage>>({})
+
 async function loadCardImages(append: boolean = false) {
   if (cardLoading.value) return
-  
+
   cardLoading.value = true
+
+  // A fresh controller per request; the previous one is abandoned.
+  cardSearchController?.abort()
+  const controller = new AbortController()
+  cardSearchController = controller
+
   try {
     const offset = append ? cardOffset.value : 0
-    const response = await $fetch<Array<{ fileId: number; filename: string; previewUrl?: string }>>(
-      `/api/files/browse-all?limit=${CARD_LIMIT}&offset=${offset}&sortBy=name&sortOrder=asc`
-    )
-    
+
     if (!append) {
       cardImages.value = []
       cardOffset.value = 0
+      cardCoverage.value = {}
     }
-    
-    // Apply search filter
-    const filtered = response.filter(item => {
-      if (!searchQuery.value) return true
-      return item.filename.toLowerCase().includes(searchQuery.value.toLowerCase())
-    })
-    
-    cardImages.value.push(...filtered)
-    cardOffset.value += filtered.length
-    cardHasMore.value = filtered.length >= CARD_LIMIT
+
+    const query = searchQuery.value.trim()
+    let page: CardImage[]
+
+    if (searchMode.value === 'nlp') {
+      // Natural language. The RAG service knows nothing about the caption /
+      // description tables, so coverage is fetched separately below.
+      const rag = await useRagSearch().search(query, { top_k: CARD_LIMIT, min_similarity: 0.25 })
+      page = (rag.results || []).map(r => ({
+        fileId: Number(r.file_id),
+        fileName: r.filename,
+        previewUrl: r.preview_url,
+      }))
+      // The RAG service DOES report a corpus-wide total, so NLP can show "N of M".
+      cardTotal.value = Number.isFinite(rag.total_matching) ? rag.total_matching : null
+    } else {
+
+      const params = new URLSearchParams({
+        query,
+        limit: String(CARD_LIMIT),
+        offset: String(offset),
+        previewSize: '256',
+      })
+      for (const [key, state] of Object.entries(cardCoverageFilters.value)) {
+        const param = key === 'tags' ? 'hasTags' : key === 'caption' ? 'hasCaption' : 'hasDescription'
+        if (state !== 'off') params.set(param, state === 'has' ? 'true' : 'false')
+      }
+
+      const rows = await $fetch<Array<{ fileId: string; filename: string; previewUrl: string } & { total?: number }>>(
+        `/api/files/search-by-name?${params.toString()}`,
+        { signal: controller.signal }
+      )
+      page = rows.map(r => ({ fileId: Number(r.fileId), fileName: r.filename, previewUrl: r.previewUrl }))
+
+      cardTotal.value = null
+    }
+
+    // A response that arrived after a newer request was fired must not be shown.
+    if (controller.signal.aborted) return
+
+    cardImages.value.push(...page)
+    // THE FIX: advance by what the SERVER returned, never by a client-side filter.
+    cardOffset.value += page.length
+    cardHasMore.value = page.length >= CARD_LIMIT
+
+    await loadCardCoverage(page.map(p => p.fileId))
   } catch (e: any) {
+    // An aborted request is the expected outcome of typing quickly, not an error.
+    if (e?.name === 'AbortError' || controller.signal.aborted) return
     console.error('Failed to load images:', e)
   } finally {
-    cardLoading.value = false
+    if (!controller.signal.aborted) cardLoading.value = false
+  }
+}
+
+/**
+ * Fetch coverage for a page of cards.
+ *
+ * Only for the NLP route: name search already applies coverage in SQL and
+ * browse-all returns no coverage, so both would otherwise show no indicator.
+ */
+async function loadCardCoverage(fileIds: number[]) {
+  if (fileIds.length === 0) return
+  try {
+    const { coverage } = await $fetch<{ coverage: Record<string, FileCoverage> }>(
+      '/api/files/coverage',
+      { method: 'POST', body: { fileIds } }
+    )
+    cardCoverage.value = { ...cardCoverage.value, ...coverage }
+  } catch (e) {
+    // Coverage is decorative — a failure must not blank the grid.
+    console.warn('[ImageAssignmentPanel] coverage fetch failed:', e)
   }
 }
 
@@ -153,12 +334,43 @@ function handleCardScroll(event: Event) {
   }
 }
 
-// Watch for search query changes
-watch(searchQuery, () => {
+/**
+ * Restart the card list from the first page.
+ */
+function resetCardList() {
   cardImages.value = []
   cardOffset.value = 0
   cardHasMore.value = true
-  loadCardImages()
+  cardCoverage.value = {}
+  // Back to "unknown", not 0 — see cardTotal.
+  cardTotal.value = null
+}
+
+/**
+ * Search, mode and filter changes are debounced.
+ */
+function scheduleCardReload() {
+  if (searchDebounceTimer) clearTimeout(searchDebounceTimer)
+  searchDebounceTimer = setTimeout(() => {
+    resetCardList()
+    loadCardImages()
+  }, 250)
+}
+
+watch(searchQuery, scheduleCardReload)
+
+// Switching mode changes which endpoint answers, so the list must restart.
+watch(searchMode, () => {
+  scheduleCardReload()
+})
+
+// Coverage pills are SQL predicates in name mode, so they re-query too.
+watch(cardCoverageFilters, scheduleCardReload, { deep: true })
+
+onUnmounted(() => {
+  // Never leave a timer or a request running after the modal is closed.
+  if (searchDebounceTimer) clearTimeout(searchDebounceTimer)
+  cardSearchController?.abort()
 })
 
 // Initial load
@@ -312,14 +524,46 @@ async function moveImage(imageId: number, direction: 'up' | 'down') {
 }
 
 // Drag and drop handlers
+
+/**
+ * The card element registry, so a drag can hand the browser an image of the card
+ * being moved.
+ *
+ * Keyed by fileId because the grid re-renders as pages accumulate; a ref array
+ * would have to be kept in step with it.
+ */
+const cardElements = reactive<Record<number, HTMLElement>>({})
+
+/** The card currently being dragged, dimmed at its origin. */
+const draggingFileId = ref<number | null>(null)
+
 function onDragStart(fileId: number, event: DragEvent) {
-  console.log('[DRAG] dragStart - fileId:', fileId, 'draggedFileId:', draggedFileId.value)
   draggedFileId.value = fileId
+
   if (event.dataTransfer) {
     event.dataTransfer.effectAllowed = 'copy'
     // Required for native HTML5 drag-and-drop to work
     event.dataTransfer.setData('text/plain', String(fileId))
+
+    const card = cardElements[fileId]
+    if (card) {
+      const rect = card.getBoundingClientRect()
+      const offsetX = event.clientX - rect.left
+      const offsetY = event.clientY - rect.top
+      event.dataTransfer.setDragImage(card, offsetX, offsetY)
+    }
+
+    // After the snapshot, so the ghost stays fully opaque.
+    requestAnimationFrame(() => {
+      draggingFileId.value = fileId
+    })
   }
+}
+
+
+function onDragEnd() {
+  draggedFileId.value = null
+  draggingFileId.value = null
 }
 
 function onDragOver(event: DragEvent) {
@@ -429,12 +673,37 @@ function handleClose() {
         <span class="text-sm font-medium w-5 text-right">{{ columnCount }}</span>
       </div>
 
+      <!--
+        Search mode. Mirrors the tree's toggle: filename, or the natural-language
+        index. Both are server-side and paginated now.
+      -->
+      <div class="flex rounded-md border overflow-hidden flex-shrink-0">
+        <button
+          class="px-2 py-1.5 text-xs flex items-center gap-1 transition-colors"
+          :class="searchMode === 'name' ? 'bg-primary text-primary-foreground' : 'bg-background hover:bg-accent'"
+          title="Search by filename"
+          @click="searchMode = 'name'"
+        >
+          <Type class="w-3.5 h-3.5" />
+          Name
+        </button>
+        <button
+          class="px-2 py-1.5 text-xs flex items-center gap-1 border-l transition-colors"
+          :class="searchMode === 'nlp' ? 'bg-primary text-primary-foreground' : 'bg-background hover:bg-accent'"
+          title="Search by meaning across the natural-language index"
+          @click="searchMode = 'nlp'"
+        >
+          <Sparkles class="w-3.5 h-3.5" />
+          Natural language
+        </button>
+      </div>
+
       <!-- Search -->
       <div class="flex-1 relative">
         <Search class="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground" />
         <Input
           v-model="searchQuery"
-          placeholder="Search by filename..."
+          :placeholder="searchMode === 'nlp' ? 'Describe what you are looking for…' : 'Search by filename…'"
           class="pl-9"
         />
       </div>
@@ -447,16 +716,80 @@ function handleClose() {
     </div>
 
     <!-- Main Content Area -->
-    <div class="flex flex-1 gap-4 py-3 overflow-hidden">
-      <!-- Left Panel: Image Source -->
-      <div class="w-96 border rounded-lg flex flex-col overflow-hidden">
+    <div class="flex flex-1 gap-0 py-3 overflow-hidden">
+      <!-- Left Panel: Image Source. Width is user-adjustable via the divider;
+           the right panel is flex-1 and takes the remainder, so one number
+           governs the split and the two sides move together. -->
+      <div
+        class="border rounded-lg flex flex-col overflow-hidden flex-shrink-0"
+        :style="{ width: `${leftPanelWidth}px` }"
+      >
         <div class="p-3 border-b bg-muted/30">
-          <span class="text-sm font-medium">
-            {{ viewMode === 'tree' ? 'File Browser' : 'All Images' }}
-          </span>
+          <div class="flex items-center justify-between gap-2">
+            <span class="text-sm font-medium">
+              {{ viewMode === 'tree' ? 'File Browser' : 'All Images' }}
+            </span>
+            <!--
+              Only claims "of M" when M is actually known. The name endpoint returns
+              a bare array with no total, so in that mode the count honestly reports
+              what is on screen and whether more is pending — rather than comparing
+              a growing list against the last page's size, which read "96 of 48".
+            -->
+            <span v-if="viewMode === 'cards'" class="text-xs text-muted-foreground">
+              {{ cardImages.length }}
+              <template v-if="cardTotal !== null && cardTotal > cardImages.length">
+                of {{ cardTotal }}
+              </template>
+              <template v-if="cardHasMore">+</template>
+              loaded
+            </span>
+          </div>
+
+          <!--
+            Coverage pills for the card view, matching the tree's.
+            They are SQL predicates in name mode, so they re-query rather than
+            filtering the loaded page — a client-side pill could only ever narrow
+            what happened to be on screen.
+          -->
+          <div v-if="viewMode === 'cards'" class="flex items-center gap-2 flex-wrap mt-2">
+            <button
+              v-for="pill in coveragePills"
+              :key="pill.pipeline"
+              @click="cycleCardCoverageFilter(pill.pipeline)"
+              :title="`${pill.fullName} — currently: ${pill.state}`"
+              class="px-1.5 pt-1 pb-1.5 text-xs rounded-md border transition-colors flex flex-col items-stretch"
+              :class="pill.state === 'off'
+                ? 'bg-transparent border-transparent text-muted-foreground hover:bg-muted'
+                : 'bg-transparent border-current'"
+              :style="pill.state !== 'off' ? { color: pill.color } : {}"
+            >
+              <span class="flex items-center gap-1 leading-none">
+                {{ pill.label }}
+                <span v-if="pill.state !== 'off'" class="text-[10px] opacity-90">
+                  {{ pill.state === 'has' ? '\u2713' : '\u2715' }}
+                </span>
+              </span>
+              <span class="flex w-full rounded-full overflow-hidden mt-1" style="height: 3px">
+                <span
+                  v-for="seg in pill.segments"
+                  :key="seg.key"
+                  class="flex-1"
+                  :style="{ backgroundColor: seg.color, opacity: seg.emphasis }"
+                />
+              </span>
+            </button>
+
+            <button
+              v-if="activeCardCoverageCount > 0"
+              @click="clearCardCoverageFilters"
+              class="text-xs text-primary hover:underline"
+            >
+              Clear
+            </button>
+          </div>
         </div>
         
-        <div class="flex-1 overflow-y-auto p-2">
+        <div class="flex-1 overflow-y-auto p-2" @scroll="handleCardScroll">
           <!-- Tree View -->
           <div v-if="viewMode === 'tree'" class="h-full flex flex-col">
             <!-- FileBrowserTree loads its own folders from /api/tags-and-tagging/accessible-folders on mount -->
@@ -470,23 +803,41 @@ function handleClose() {
           </div>
 
           <!-- Card View (Dynamic Columns) -->
-          <div v-else :style="{ gridTemplateColumns: `repeat(${columnCount}, 1fr)` }" class="grid gap-3">
+          <div v-else :style="{ gridTemplateColumns: `repeat(${columnCount}, 1fr)` }" class="grid gap-4">
             <div
               v-for="image in cardImages"
               :key="image.fileId"
-              class="relative group rounded-md overflow-hidden bg-muted/30 border cursor-pointer"
-              :class="cardSelectedFiles.has(image.fileId) ? 'ring-2 ring-primary' : ''"
+              :ref="el => { if (el) cardElements[image.fileId] = el as HTMLElement }"
+              class="relative group rounded-md bg-muted/30 border cursor-pointer flex flex-col overflow-hidden"
+              :class="[
+                cardSelectedFiles.has(image.fileId) ? 'ring-2 ring-primary' : '',
+                draggingFileId === image.fileId ? 'opacity-[0.88]' : '',
+              ]"
               draggable="true"
               @click="cardSelectedFiles.has(image.fileId) ? cardSelectedFiles.delete(image.fileId) : cardSelectedFiles.add(image.fileId)"
               @dblclick="showPreview(image.fileId, image.fileName)"
               @dragstart="onDragStart(image.fileId, $event)"
-              @dragend="draggedFileId = null"
+              @dragend="onDragEnd"
             >
-              <img
-                :src="getPreviewUrl(image.fileId, 256)"
-                :alt="image.fileName"
-                class="w-full h-full object-cover pointer-events-none"
-              />
+
+              <div class="relative w-full aspect-square overflow-hidden bg-muted/40">
+                <img
+                  :src="getPreviewUrl(image.fileId, 256)"
+                  :alt="image.fileName"
+                  class="absolute inset-0 w-full h-full object-cover pointer-events-none"
+                  loading="lazy"
+                  decoding="async"
+                  @load="markPreviewLoaded(image.fileId, true)"
+                  @error="markPreviewLoaded(image.fileId, false)"
+                />
+                <!-- Placeholder for a preview still loading or one that never arrives -->
+                <div
+                  v-if="loadedPreviews[image.fileId] !== true"
+                  class="absolute inset-0 flex items-center justify-center pointer-events-none"
+                >
+                  <ImageIcon class="w-6 h-6 text-muted-foreground/50" />
+                </div>
+              </div>
               <!-- Selection checkbox -->
               <div v-if="cardSelectedFiles.has(image.fileId)" class="absolute inset-0 bg-primary/30 flex items-center justify-center">
                 <div class="w-5 h-5 bg-primary rounded-full flex items-center justify-center">
@@ -499,6 +850,12 @@ function handleClose() {
               <div class="absolute bottom-0 left-0 right-0 p-1 bg-black/60 text-white text-[10px] truncate opacity-0 group-hover:opacity-100 transition-opacity">
                 {{ image.fileName }}
               </div>
+              <FileCoverageIndicator
+                :coverage="cardCoverage[String(image.fileId)] || image.coverage"
+                variant="tabs"
+                thickness="md"
+                class="flex-shrink-0"
+              />
             </div>
           </div>
 
@@ -515,9 +872,18 @@ function handleClose() {
         </div>
       </div>
 
-      <!-- Right Panel: Gallery Images (Drop Target) -->
+      <!-- Divider: drag (or focus + arrow keys) to rebalance the two panels -->
+      <PanelResizer
+        v-model:left-width-px="leftPanelWidth"
+        :min-px="260"
+        :max-px="720"
+        class="mx-1.5"
+      />
+
+      <!-- Right Panel: Gallery Images (Drop Target). flex-1 — it takes whatever
+           the left panel does not, so the two are always complementary. -->
       <div
-        class="flex-1 border rounded-lg flex flex-col overflow-hidden"
+        class="flex-1 min-w-0 border rounded-lg flex flex-col overflow-hidden"
         :class="draggedFileId !== null ? 'ring-2 ring-primary ring-dashed' : ''"
         @dragover.prevent="onDragOver"
         @drop.prevent="onDrop"

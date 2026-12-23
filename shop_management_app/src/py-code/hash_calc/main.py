@@ -25,7 +25,23 @@ import sys
 import time
 import logging
 from contextlib import asynccontextmanager
+import asyncio
 from typing import Optional
+
+# Caps how many decodes run at once, across BOTH the hash and render endpoints.
+#
+# Moving the work off the event loop is necessary but not sufficient: a grid of
+# TIFFs would hand every thumbnail to the thread pool simultaneously, and the
+# Pillow fallback peaks near 1.9 GB for a single large file. Two or three
+# concurrent decodes is the practical ceiling — the rest queue here instead of
+# exhausting memory.
+#
+# Defined near the top because both endpoints reference it; Python resolves a
+# global at CALL time, but a module-level name used before it is bound is still
+# far easier to read declared first.
+#
+# Override with RENDER_CONCURRENCY.
+RENDER_SEMAPHORE = asyncio.Semaphore(int(os.getenv("RENDER_CONCURRENCY", "2")))
 from dotenv import load_dotenv
 
 from fastapi import FastAPI, HTTPException
@@ -218,8 +234,16 @@ async def calculate_hash_endpoint(request: HashRequest):
         # Calculate hashes. calculate_hashes() now delegates to hashing.py, which
         # tries pyvips first and falls back to Pillow. It raises ValueError with a
         # combined message when NEITHER decoder can read the image.
+        #
+        # ⚠️ Off the event loop, for the same reason as the render endpoint: this is
+        # a plain `def` doing CPU-bound decode work, and the service runs a single
+        # worker. Called directly it blocks every other request until it finishes.
+        # The hash-sync container batches 25 files per call, so this is the hot path
+        # during a backfill — exactly when a stall is most disruptive.
         logger.info(f"Calculating hashes for image: {len(image_bytes)} bytes")
-        result = calculate_hashes(image_bytes)
+        from starlette.concurrency import run_in_threadpool
+        async with RENDER_SEMAPHORE:
+            result = await run_in_threadpool(calculate_hashes, image_bytes)
         logger.info(
             f"Hash calculation complete via {result.get('decoder')}: "
             f"whash={result['whash']}, ahash={result['ahash']}, phash={result['phash']}"
@@ -290,6 +314,24 @@ async def render_image_endpoint(request: RenderRequest):
     """
     Render a downscaled JPEG preview for a source image.
 
+    ⚠️ THIS FUNCTION MUST NOT CALL BLOCKING CODE ON THE EVENT LOOP.
+
+    rendering.render_from_url() is a plain `def`: it downloads and decodes the
+    ORIGINAL, which is CPU- and IO-bound work that can take tens of seconds (a
+    1.33 GB / 237 MP TIFF measured 19.1s through the Pillow fallback). uvicorn
+    runs this app with a SINGLE worker, so calling it directly here blocks the
+    event loop — every other request to this service, and every thumbnail queued
+    behind it, waits for that one decode to finish. That is the app-wide stall.
+
+    The fix is `run_in_threadpool`, which moves the blocking call to a worker
+    thread and lets the loop keep serving. Starlette does this automatically for
+    a `def` endpoint, but NOT for work inside an `async def` one — the distinction
+    is invisible until something slow arrives.
+
+    Concurrency is additionally capped by RENDER_SEMAPHORE. Without it, a grid of
+    TIFFs would hand dozens of 1.9 GB decodes to the thread pool at once and
+    exhaust memory (the Pillow fallback peaks near 1.9 GB for that file). The cap
+    trades a little latency for a bounded, predictable footprint.
     Used by the app's preview proxy when Nextcloud's /core/preview returns 404 —
     which happens for some genuine .tiff files.
 
@@ -303,6 +345,7 @@ async def render_image_endpoint(request: RenderRequest):
     does not re-decode the same originals on every scroll.
     """
     from .rendering import build_cache_key, render_from_bytes, render_from_url
+    from starlette.concurrency import run_in_threadpool
 
     cache_key = None
     if request.fileId:
@@ -314,12 +357,16 @@ async def render_image_endpoint(request: RenderRequest):
             "Rendering preview from URL, size=%d, cache_key=%s",
             request.size, cache_key or "(none)",
         )
-        result = render_from_url(
-            request.url,
-            size=request.size,
-            cache_key=cache_key,
-            auth_header=request.authHeader,
-        )
+        # Blocking call — see the docblock. Off the event loop, and bounded so a
+        # grid of TIFFs cannot each claim a ~1.9 GB decode at once.
+        async with RENDER_SEMAPHORE:
+            result = await run_in_threadpool(
+                render_from_url,
+                request.url,
+                request.size,
+                cache_key,
+                request.authHeader,
+            )
     # --- Mode 2: inline base64 (subject to the caller's string limit) ---
     elif request.image:
         import base64

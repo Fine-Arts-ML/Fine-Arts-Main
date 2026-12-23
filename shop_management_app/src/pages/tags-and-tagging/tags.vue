@@ -873,10 +873,18 @@ watch(selectedFilesList, () => {
             </button>
 
             <!-- Generate Tags Only -->
+            <!--
+              Colours identify the pipeline and must match everywhere else:
+              TAGS = blue, CAPTION = teal, DESCRIPTION = purple (see
+              lib/pipeline-colors.ts). Tags was purple and Desc was blue
+              here, which contradicted the Tags/Caption/Desc badges in
+              review-data.vue — the same pipeline was two colours depending
+              on the page.
+            -->
             <button
               @click="generateForAllFiles('tags')"
               :disabled="isGenerating || !hasSelectedFiles"
-              class="flex-1 px-4 py-2.5 rounded-lg font-medium text-sm transition-all flex items-center justify-center gap-1.5 bg-purple-500 text-white hover:bg-purple-600 disabled:opacity-50 disabled:cursor-not-allowed shadow-md"
+              class="flex-1 px-4 py-2.5 rounded-lg font-medium text-sm transition-all flex items-center justify-center gap-1.5 bg-blue-500 text-white hover:bg-blue-600 disabled:opacity-50 disabled:cursor-not-allowed shadow-md"
             >
               <Sparkles class="w-4 h-4" />
               Tags Only
@@ -886,7 +894,7 @@ watch(selectedFilesList, () => {
             <button
               @click="generateForAllFiles('descriptions')"
               :disabled="isGenerating || !hasSelectedFiles"
-              class="flex-1 px-4 py-2.5 rounded-lg font-medium text-sm transition-all flex items-center justify-center gap-1.5 bg-blue-500 text-white hover:bg-blue-600 disabled:opacity-50 disabled:cursor-not-allowed shadow-md"
+              class="flex-1 px-4 py-2.5 rounded-lg font-medium text-sm transition-all flex items-center justify-center gap-1.5 bg-purple-500 text-white hover:bg-purple-600 disabled:opacity-50 disabled:cursor-not-allowed shadow-md"
             >
               <Sparkles class="w-4 h-4" />
               Desc Only

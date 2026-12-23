@@ -47,6 +47,34 @@
     --tree-file-list-border: #e9ecef;
     --tree-file-item-hover: #f8f9fa;
     --tree-file-item-selected: #e8f4fd;
+
+    /* --- Pipeline coverage colours -------------------------------
+       One identity per classification pipeline: TAGS = blue,
+       CAPTION = teal, DESCRIPTION = purple. Used by the coverage
+       indicator (underline on tree rows, tabs on cards) and by the
+       filter pills, so a pill and the segment it filters always
+       agree. Mirrors the Tags/Caption/Desc badges in
+       pages/tags-and-tagging/review-data.vue.
+
+       These are CSS variables rather than Tailwind class names on
+       purpose. @nuxtjs/tailwindcss only scans components/, layouts/,
+       plugins/ and pages/ — a class name living in src/lib/ is never
+       seen by the scanner and would be purged. See lib/pipeline-
+       colors.ts.                                                       */
+    /*
+      ⚠️ These are COMPLETE colour values (hsl(...)), not bare HSL triplets.
+      The theme variables above are bare triplets because Tailwind wraps them —
+      `hsl(var(--primary))` — via the config's color map. These coverage colours
+      are applied directly from inline styles (backgroundColor: 'var(--x)'),
+      where no wrapper exists, so a bare triplet would be an invalid value and
+      the element would simply paint nothing.
+    */
+    --coverage-tags: hsl(221.2 83.2% 53.3%);
+    --coverage-caption: hsl(173.4 80% 40%);
+    --coverage-description: hsl(270.7 91% 65.1%);
+    /* A segment that is NOT covered keeps a faint track, so the three
+       positions stay readable as fixed slots. */
+    --coverage-empty: hsl(214.3 31.8% 91.4%);
   }
 
   .dark {
@@ -92,6 +120,14 @@
     --tree-file-list-border: #475569;
     --tree-file-item-hover: #334155;
     --tree-file-item-selected: #1e3a5f;
+
+    /* Pipeline coverage colours — dark variants. The hues are held
+       constant and only the lightness moves, so a colour means the
+       same pipeline in both themes. */
+    --coverage-tags: hsl(217.2 91.2% 59.8%);
+    --coverage-caption: hsl(172.5 66% 50%);
+    --coverage-description: hsl(270 91% 71%);
+    --coverage-empty: hsl(217.2 32.6% 26%);
   }
 }
 
