@@ -12,6 +12,11 @@ export const useLinkedFiles = () => {
   const linkedFiles = ref<LinkedFileResult[]>([])
   const shopAccounts = ref<ShopAccountWithFileCount[]>([])
   const loading = ref(false)
+  /**
+   * Last fetch failure, surfaced in the table's empty state. Without this a failed
+   * request is indistinguishable from an empty result set.
+   */
+  const error = ref<string | null>(null)
   const searchLoading = ref(false)
   const offset = ref(0)
   const hasMore = ref(true)
@@ -110,7 +115,10 @@ export const useLinkedFiles = () => {
     console.log('[useLinkedFiles] Fetching files:', url)
 
     try {
-      const rawFiles = await $fetch(url)
+      // The AbortController created above is now actually wired to the request.
+      // It was never passed before, so cancelPendingRequests() could not cancel
+      // anything and a stale response could overwrite a newer one.
+      const rawFiles = await $fetch(url, { signal: abortController.signal })
       console.log('[useLinkedFiles] Received files:', rawFiles?.length || 0)
 
       // Transform API response to match LinkedFileResult type
@@ -135,17 +143,21 @@ export const useLinkedFiles = () => {
       }
 
       hasMore.value = (transformedFiles?.length || 0) >= visibleRows.value
+      // A successful fetch clears any previous error.
+      error.value = null
     } catch (e: any) {
       if (e.name !== 'AbortError') {
-        console.error('[useLinkedFiles] Failed to fetch linked files:', e.message)
-      }
-      if (append) {
-        // Don't clear files on append error
-      } else {
-        linkedFiles.value = []
+        console.error('[useLinkedFiles] Failed to fetch linked files:', e)
+        // Surface the failure. This catch used to clear linkedFiles and report
+        // nothing, so ANY error — a 500, a bad id, a dropped connection — rendered
+        // as the friendly "No linked files found" empty state and was indistinguishable
+        // from a genuinely empty result.
+        error.value = e.statusMessage || e.message || 'Failed to load linked files'
+        if (!append) linkedFiles.value = []
       }
     } finally {
       abortController = null
+      loading.value = false
     }
   }
 
@@ -351,6 +363,7 @@ export const useLinkedFiles = () => {
     linkedFiles,
     shopAccounts,
     loading,
+    error,
     searchLoading,
     offset,
     hasMore,
@@ -359,6 +372,8 @@ export const useLinkedFiles = () => {
     // Actions
     selectShop,
     selectAccount,
+    /** Exposed so the page can retry a failed fetch. */
+    fetchFiles,
     goBackToShopList,
     goBackToShopView,
     performSearch,

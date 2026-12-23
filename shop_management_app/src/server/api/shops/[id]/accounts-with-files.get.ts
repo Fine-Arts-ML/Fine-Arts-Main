@@ -27,14 +27,21 @@ export default defineEventHandler(async (event) => {
     })
 
     try {
-      // Use bre_file_junction as the source of truth for accounts with files
+      // Use bre_file_junction as the source of truth for accounts with files.
+      //
+      // "unpublished" means `published IS NOT true`, NOT `published = false`.
+      // The column is nullable and junction rows with NULL exist, so an equality
+      // test silently dropped them: published + unpublished came to 5 against a
+      // total of 6. The file LIST already filters unpublished this way
+      // (`fj.published IS NOT true`), so the two surfaces now agree — previously a
+      // row counted as neither here was still listed there.
       const result = await pool.query(
         `SELECT
           sa.account_id AS "accountId",
           sa.account_name AS "accountName",
           COUNT(fj.file_id) AS "fileCount",
-          COUNT(fj.file_id) FILTER (WHERE fj.published = true) AS "publishedCount",
-          COUNT(fj.file_id) FILTER (WHERE fj.published = false) AS "unpublishedCount"
+          COUNT(fj.file_id) FILTER (WHERE fj.published IS TRUE) AS "publishedCount",
+          COUNT(fj.file_id) FILTER (WHERE fj.published IS NOT TRUE) AS "unpublishedCount"
         FROM bre_shop_account sa
         INNER JOIN bre_file_junction fj ON sa.account_id = fj.account_id
         WHERE fj.shop_id = $1

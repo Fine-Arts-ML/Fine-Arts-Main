@@ -50,12 +50,19 @@ export default defineEventHandler(async (event) => {
     const searchQuery = query ? `%${query.trim()}%` : null
     const hasSearchQuery = !!query && query.trim().length > 0
 
-    // Use raw SQL with parameterized query using bre_file_junction as the source of truth
-    // Build params array: [shopId, accountId?, searchQuery?, publishedFilter?, limit, offset]
-    const params: (string | number | boolean)[] = [shopId]
-    let paramNum = 2
-
-    let whereClauses = ['fj.shop_id = $1']
+    /**
+     * Optional filters, composed as Drizzle `sql` fragments.
+     *
+     * Every user value is a BOUND PARAMETER — nothing is interpolated into the SQL
+     * string. The WHERE fragment is assembled from these, so the placeholders Drizzle
+     * emits always line up with the values it sends.
+     *
+     * This replaced a hand-rolled `$1..$n` string that was passed through `sql.raw()`.
+     * `sql.raw()` marks the text as already-complete SQL with NO parameters, so the
+     * `$1` markers reached Postgres literally and every request failed with
+     * "there is no parameter $1" — the /linked-files table could never load.
+     */
+    const whereFragments = [sql`fj.shop_id = ${shopId}`]
 
     if (accountId) {
       const accountNumId = parseInt(accountId, 10)
@@ -65,33 +72,32 @@ export default defineEventHandler(async (event) => {
           statusMessage: 'Invalid account ID',
         })
       }
-      whereClauses.push(`fj.account_id = $${paramNum}`)
-      params.push(accountNumId)
-      paramNum++
+      whereFragments.push(sql`fj.account_id = ${accountNumId}`)
     }
 
-    if (publishedFilter) {
-      if (publishedFilter === 'true') {
-        whereClauses.push(`fj.published = $${paramNum}::boolean`)
-        params.push(true)
-        paramNum++
-      } else {
-        // 'false' filter: match both false AND NULL values (no parameter needed)
-        whereClauses.push(`fj.published IS NOT true`)
-      }
+    if (publishedFilter === 'true') {
+      whereFragments.push(sql`fj.published = ${true}`)
+    } else if (publishedFilter === 'false') {
+      // Matches both false AND NULL (a junction row with no published flag set).
+      // No parameter needed, so no placeholder is emitted.
+      whereFragments.push(sql`fj.published IS NOT ${true}`)
     }
 
     if (hasSearchQuery && searchQuery) {
-      whereClauses.push(`(fc.name ILIKE $${paramNum} OR dn.display_name ILIKE $${paramNum})`)
-      params.push(searchQuery)
-      paramNum++
+      // Two SEPARATE values, not one used in both positions.
+      //
+      // Passing the same value twice makes Drizzle emit a single placeholder that is
+      // then referenced twice, and Postgres rejects it with
+      // "syntax error at or near $n". Found by testing every filter combination
+      // against the live DB before shipping.
+      const namePattern = searchQuery
+      const displayPattern = searchQuery
+      whereFragments.push(
+        sql`(fc.name ILIKE ${namePattern} OR dn.display_name ILIKE ${displayPattern})`
+      )
     }
 
-    // Add limit and offset params
-    params.push(limit, offset)
-    const limitOffsetClause = `LIMIT $${paramNum} OFFSET $${paramNum + 1}`
-
-    const whereClause = whereClauses.join(' AND ')
+    const whereClause = sql.join(whereFragments, sql` AND `)
 
     // bre_file_junction is the primary filter; oc_filecache supplies the metadata.
     // Aggregates all account names per file using a subquery.
@@ -102,7 +108,11 @@ export default defineEventHandler(async (event) => {
     // itself scoped — so re-filtering would silently hide linked files whose
     // folder has since been removed from the Browse configuration. The junction
     // is the authority on this surface.
-    const rawQuery = `
+    //
+    // Built as a Drizzle `sql` template so every ${} becomes a real bound parameter.
+    // LIMIT/OFFSET are bound too: Postgres accepts parameters there, and binding them
+    // keeps the whole statement parameterised rather than half of it.
+    const query_ = sql`
       SELECT
         fc.fileid::text AS "fileId",
         fc.name AS "filename",
@@ -113,7 +123,7 @@ export default defineEventHandler(async (event) => {
           SELECT ARRAY_AGG(DISTINCT sa2.account_name ORDER BY sa2.account_name)
           FROM bre_file_junction fj2
           JOIN bre_shop_account sa2 ON fj2.account_id = sa2.account_id
-          WHERE fj2.file_id = fc.fileid::text AND fj2.shop_id = $1
+          WHERE fj2.file_id = fc.fileid::text AND fj2.shop_id = ${shopId}
         ) AS "accountNames"
       FROM oc_filecache fc
       INNER JOIN bre_file_junction fj ON fc.fileid::text = fj.file_id
@@ -123,15 +133,11 @@ export default defineEventHandler(async (event) => {
       WHERE ${whereClause}
       GROUP BY fc.fileid, fc.name
       ORDER BY fc.fileid
-      ${limitOffsetClause}
+      LIMIT ${limit} OFFSET ${offset}
     `
 
-    console.log('[linked-files-search] Raw query:', rawQuery)
-    console.log('[linked-files-search] Params:', params)
-
-    const result = await db.execute(sql.raw(rawQuery), params as any[])
+    const result = await db.execute(query_)
     const rows = (result as any).rows || []
-    console.log(`[linked-files-search] Result count:`, rows.length)
 
     // Preview URLs are derived from the file id — oc_filecache has no preview_url column.
     return rows.map((row: any) => ({

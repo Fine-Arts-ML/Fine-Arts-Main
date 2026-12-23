@@ -30,6 +30,8 @@ const {
   searchQuery,
   linkedFiles,
   shopAccounts,
+  error,
+  fetchFiles,
   loading,
   searchLoading,
   hasMore,
@@ -109,6 +111,11 @@ async function handlePublishedToggle(file: LinkedFileResult, newPublished: boole
  * Unlink confirmation. Queued rather than confirmed inline so the dialog can name the
  * file and show a busy state; the native confirm() could do neither.
  */
+/** Re-run the current fetch after a failure. */
+function retryFetch() {
+  void fetchFiles(false)
+}
+
 const pendingUnlink = ref<{ file: LinkedFileResult; accountId?: number } | null>(null)
 const unlinkBusy = ref(false)
 
@@ -278,12 +285,7 @@ onUnmounted(() => {
           <h2 class="font-semibold text-gray-900 dark:text-gray-100">
             Select Account for {{ selectedShop?.shop_name }}
           </h2>
-          <button
-            @click="selectShop(selectedShop!)"
-            class="text-sm text-blue-600 dark:text-blue-400 hover:underline"
-          >
-            View All Accounts
-          </button>
+
         </div>
         <div class="p-4 overflow-x-auto">
           <table class="w-full">
@@ -474,6 +476,20 @@ onUnmounted(() => {
       <div v-if="loading && linkedFiles.length === 0" class="p-12 text-center">
         <Loader2 class="w-8 h-8 animate-spin mx-auto text-gray-400" />
         <p class="text-gray-500 dark:text-gray-400 mt-2">Loading linked files...</p>
+      </div>
+
+      <!-- Error State — shown INSTEAD of the empty state. A failed request used to
+           fall through to "No linked files found", which reads as "there is nothing
+           here" rather than "this did not work". -->
+      <div v-else-if="!loading && error && linkedFiles.length === 0" class="p-12 text-center">
+        <p class="text-sm font-medium text-red-600 dark:text-red-400">Could not load linked files</p>
+        <p class="text-sm text-gray-500 dark:text-gray-400 mt-1">{{ error }}</p>
+        <button
+          @click="retryFetch"
+          class="mt-4 px-4 py-2 text-sm font-medium rounded-lg border border-gray-300 dark:border-gray-600 hover:bg-gray-50 dark:hover:bg-gray-800 transition-colors"
+        >
+          Try again
+        </button>
       </div>
 
       <!-- Empty State -->
