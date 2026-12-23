@@ -164,7 +164,9 @@ shop_management_app/
 │   │   │   │   ├── unlink.post.ts             # Unlink file from shop/account
 │   │   │   │   ├── published.put.ts             # Update published status
 │   │   │   │   ├── reverse-search.post.ts     # Reverse image search
-│   │   │   │   ├── rag-search.post.ts       # RAG semantic search proxy
+│   │   │   │   ├── rag-search.post.ts       # RAG semantic search proxy (ADMIN/USER ONLY)
+│   │   │   │   ├── galleries/
+│   │   │   │   │   └── search.post.ts       # Scoped semantic search for guest galleries
 │   │   │   │   ├── browse-all.get.ts      # Browse all files
 │   │   │   │   ├── [fileId]/
 │   │   │   │   │   └── tags.get.ts        # Get tags for a file
@@ -632,6 +634,61 @@ Advanced linked file search with filtering and pagination.
 
 **Implementation:** [`src/server/api/shops/[id]/linked-files-search.get.ts`](src/server/api/shops/[id]/linked-files-search.get.ts)
 
+### Galleries Search API
+
+#### POST `/api/galleries/search`
+
+Semantic search **scoped to the galleries the caller can access**. Added 2026-12-23.
+
+Access is resolved server-side via `getAccessibleGalleryIds()` (the union of
+`bre_user_accounts.allowed_gallery_ids` and `bre_gallery_access`), expanded to distinct
+`bre_gallery_images.file_id`, and passed to the RAG service as an allow-list. **The mask is
+applied before the similarity sort**, so `total_matching` and `has_more` only ever reflect
+files in scope.
+
+**Request:**
+```json
+{
+  "query": "soft watercolour landscape at dusk",
+  "galleryId": null,
+  "top_k": 24,
+  "previewSize": 540,
+  "min_similarity": 0.25,
+  "offset": 0
+}
+```
+
+`galleryId` narrows to one gallery; a value the caller cannot access returns **403**, not an
+empty result, so gallery ids cannot be probed.
+
+**Response:**
+```json
+{
+  "results": [
+    {
+      "fileId": 31545,
+      "fileName": "artwork.jpg",
+      "similarity": 0.8734,
+      "previewUrl": "/api/files/preview-proxy/31545?x=540&y=540",
+      "galleries": [{ "id": 2, "name": "summer Collection 26" }],
+      "caption": "Bunte Monstera"
+    }
+  ],
+  "query_time_ms": 412.7,
+  "has_more": false,
+  "total_matching": 12,
+  "min_similarity": 0.25,
+  "searchable_file_count": 98,
+  "gallery_count": 3
+}
+```
+
+> **Do not** add a `galleryIds` parameter to `/api/files/rag-search` instead. That route is an
+> unscoped proxy deliberately locked to admin/user; scoping belongs in a route that has a
+> session. The Python RAG service has none, so it can only honour an allow-list it is handed.
+
+---
+
 ### Settings API (RAG)
 
 | Endpoint | Method | Description |
@@ -718,14 +775,32 @@ const { open, close, navigate, state } = useImagePreview()
 
 ### useRagSearch()
 
-Manages RAG semantic search.
+Manages RAG semantic search. Used by both search surfaces: `/files` (operators, via
+`/api/files/rag-search`) and `/search-artwork` (guests, via `/api/galleries/search`).
 
 ```typescript
-const {
-  query, topK, minSimilarity, offset, results, hasMore,
-  search, loadMore, clearResults
-} = useRagSearch()
+// Operator usage — defaults target /api/files/rag-search
+const search = useRagSearch()
+
+// Guest usage — point it at the scoped endpoint and adapt the result shape
+const search = useRagSearch({
+  endpoint: '/api/galleries/search',
+  transform: (raw, previewSize) => ({ /* … */ }),
+})
+
+await search.search(query, { top_k: 24, min_similarity: 0.25, galleryId: null })
+await search.loadMore({ top_k: 24 })
+search.clearResults()
 ```
+
+> ⚠️ Returns a **`reactive()` object, not a ref**. Read `search.results`, never
+> `search.value.results` — the latter is `undefined` forever.
+>
+> **Corrected 2026-12-23.** This block previously documented `query`, `topK`, `minSimilarity`
+> and `offset` as destructured returns. None of them exist on the composable; the real surface
+> is the state object plus `search`/`loadMore`/`clearResults`/`retryLastSearch`. Configuring
+> `endpoint`/`transform` was added 2026-12-23 so the guest page could reuse it instead of
+> duplicating the observer and offset logic.
 
 ### useRAGSettings()
 

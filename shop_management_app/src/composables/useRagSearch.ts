@@ -3,6 +3,18 @@
  *
  * Provides natural language search over files using TF-IDF weighted embeddings.
  * Supports infinite scroll pagination with similarity threshold filtering.
+ *
+ * TWO ENDPOINTS, ONE STATE MACHINE (2026-12-23)
+ * Operators search every indexed file via /api/files/rag-search; guests search only
+ * the galleries granted to them via /api/galleries/search. The two differ in scoping
+ * and in response shape, so `endpoint` and `transform` are configurable.
+ *
+ * This is deliberately NOT a second composable for the guest page: the observer
+ * re-arming, offset bookkeeping and threshold threading are the awkward parts, and
+ * duplicating them is how two copies come to disagree.
+ *
+ * ⚠️ The returned object is a `reactive()` OBJECT, not a ref. Read `state.results`,
+ * never `state.value.results` — doing the latter yields `undefined` forever.
  */
 
 import { reactive } from 'vue'
@@ -27,6 +39,24 @@ export interface UseRagSearchOptions {
   top_k?: number
   previewSize?: number
   min_similarity?: number
+  /** Restrict to one gallery. Only meaningful on /api/galleries/search. */
+  galleryId?: number | null
+}
+
+/**
+ * Per-endpoint configuration. Both fields have defaults that reproduce the
+ * operator behaviour exactly, so existing callers need no change.
+ */
+export interface UseRagSearchConfig {
+  /** API route to POST to. Default: '/api/files/rag-search' (operators only). */
+  endpoint?: string
+  /**
+   * Normalise one raw result into the shape the UI renders.
+   * Default: rewrite the RAG service's legacy preview_url into a local proxy URL.
+   */
+  transform?: (raw: any, previewSize: number) => any
+  /** Extra body fields merged into every request (e.g. a fixed galleryId). */
+  extraBody?: Record<string, any>
 }
 
 export interface UseRagSearchState {
@@ -47,6 +77,34 @@ interface SearchMethods {
   retryLastSearch: () => Promise<RagSearchResponse>
 }
 
+/**
+ * Build a preview proxy URL from a raw preview_url.
+ * Extracts the fileId and uses the local preview proxy API.
+ *
+ * Module level (not inside the composable) so the default transform can reach it.
+ */
+export function buildPreviewProxyUrl(previewUrl: string, size: number): string {
+  if (!previewUrl) return ''
+
+  // Extract fileId from URLs like "/core/preview?fileId=8093&{prevsize}"
+  const fileIdMatch = previewUrl.match(/fileId=(\d+)/)
+  if (fileIdMatch) {
+    return `/api/files/preview-proxy/${fileIdMatch[1]}?x=${size}&y=${size}`
+  }
+
+  // Fallback: return empty string if no fileId found
+  return ''
+}
+
+/**
+ * Default transform for the operator endpoint, which returns the RAG service's
+ * legacy `preview_url` string. Preserves the exact previous behaviour.
+ */
+const defaultTransform = (result: any, previewSize: number) => ({
+  ...result,
+  preview_url: buildPreviewProxyUrl(result.preview_url, previewSize),
+})
+
 function createSearchState(): UseRagSearchState & SearchMethods {
   return reactive({
     results: [] as SearchResult[],
@@ -60,7 +118,11 @@ function createSearchState(): UseRagSearchState & SearchMethods {
   }) as UseRagSearchState & SearchMethods
 }
 
-export function useRagSearch() {
+export function useRagSearch(config: UseRagSearchConfig = {}) {
+  const endpoint = config.endpoint || '/api/files/rag-search'
+  const transform = config.transform || defaultTransform
+  const extraBody = config.extraBody || {}
+
   const state = createSearchState()
   let lastQuery = ''
   let lastOptions: UseRagSearchOptions = {}
@@ -85,22 +147,25 @@ export function useRagSearch() {
     state.error = null
 
     try {
-      const response = await $fetch<RagSearchResponse>('/api/files/rag-search', {
+      const response = await $fetch<any>(endpoint, {
         method: 'POST',
         body: {
           query,
           top_k,
           previewSize,
           min_similarity,
-          offset: 0
+          offset: 0,
+          // A caller-supplied gallery scope wins over a config-level default.
+          ...(options.galleryId !== undefined && options.galleryId !== null
+            ? { galleryId: options.galleryId }
+            : extraBody),
+          ...extraBody,
         }
       })
 
-      // Transform preview URLs to use the local preview proxy API
-      const transformedResults = response.results.map((result: SearchResult) => ({
-        ...result,
-        preview_url: buildPreviewProxyUrl(result.preview_url, options.previewSize || 540)
-      }))
+      const transformedResults = response.results.map((result: any) =>
+        transform(result, options.previewSize || 540)
+      )
 
       state.results = transformedResults
       state.queryTimeMs = response.query_time_ms
@@ -145,22 +210,24 @@ export function useRagSearch() {
 
     try {
       const currentOffset = state.results.length
-      const response = await $fetch<RagSearchResponse>('/api/files/rag-search', {
+      const response = await $fetch<any>(endpoint, {
         method: 'POST',
         body: {
           query: lastQuery,
           top_k,
           previewSize,
           min_similarity: min_similarity || state.minSimilarity,
-          offset: currentOffset
+          offset: currentOffset,
+          ...(options.galleryId !== undefined && options.galleryId !== null
+            ? { galleryId: options.galleryId }
+            : extraBody),
+          ...extraBody,
         }
       })
 
-      // Transform preview URLs to use the local preview proxy API
-      const transformedResults = response.results.map((result: SearchResult) => ({
-        ...result,
-        preview_url: buildPreviewProxyUrl(result.preview_url, options.previewSize || 540)
-      }))
+      const transformedResults = response.results.map((result: any) =>
+        transform(result, options.previewSize || 540)
+      )
 
       // Append to existing results
       state.results = [...state.results, ...transformedResults]
@@ -207,23 +274,6 @@ export function useRagSearch() {
       throw new Error('No previous search to retry')
     }
     return search(lastQuery, lastOptions)
-  }
-
-  /**
-   * Build a preview proxy URL from a raw preview_url.
-   * Extracts the fileId and uses the local preview proxy API.
-   */
-  function buildPreviewProxyUrl(previewUrl: string, size: number): string {
-    if (!previewUrl) return ''
-    
-    // Extract fileId from URLs like "/core/preview?fileId=8093&{prevsize}"
-    const fileIdMatch = previewUrl.match(/fileId=(\d+)/)
-    if (fileIdMatch) {
-      return `/api/files/preview-proxy/${fileIdMatch[1]}?x=${size}&y=${size}`
-    }
-    
-    // Fallback: return empty string if no fileId found
-    return ''
   }
 
   // Attach methods to the state object so they're available on the same reactive reference.

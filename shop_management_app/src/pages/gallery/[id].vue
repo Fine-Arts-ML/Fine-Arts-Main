@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { ref, computed, onMounted, watch } from 'vue'
-import { useRoute } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import { useAuth } from '~/composables/useAuth'
 import { useGalleryLayout } from '~/composables/useGalleryLayout'
 import {
@@ -165,10 +165,29 @@ async function fetchGallery() {
     images.value = data.images || []
     // Hydrate like/claim status for all images on load
     await refreshAllImageStatuses()
+    // Deep link: /gallery/:id?file=<fileId> opens on that image. Used by the guest
+    // Search Artwork page so a result lands on the artwork, not the gallery top.
+    applyFileQuery()
   } catch (e: any) {
     error.value = e.message || 'Failed to load gallery'
   } finally {
     loading.value = false
+  }
+}
+
+// Resolve ?file=<fileId> against the loaded images. The query is stripped once
+// applied so a refresh does not re-jump the viewer, and an id that is not in this
+// gallery is ignored rather than erroring.
+function applyFileQuery() {
+  const raw = route.query.file
+  if (!raw) return
+
+  const targetFileId = Number(Array.isArray(raw) ? raw[0] : raw)
+  if (!Number.isFinite(targetFileId)) return
+
+  const index = images.value.findIndex((img: any) => img.fileId === targetFileId)
+  if (index >= 0) {
+    currentImageIndex.value = index
   }
 }
 

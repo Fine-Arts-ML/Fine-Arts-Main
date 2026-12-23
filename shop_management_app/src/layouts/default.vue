@@ -8,11 +8,12 @@ import {
   GalleryVertical, ClipboardList, Tag, ScanLine,
   PenTool, CheckSquare, RotateCw, Brain, FolderOpen, Users, MessageSquare, Server,
   // Guest sidebar icons
-  Loader2, EyeOff, Activity,
+  Loader2, EyeOff, Activity, Search,
 } from 'lucide-vue-next'
 import { useTheme } from '~/composables/useTheme'
 import { useAuth } from '~/composables/useAuth'
 import { useRoute } from 'vue-router'
+import { isGuestSearchAvailable } from '~/lib/constants'
 
 const { theme, applyTheme, getResolvedTheme } = useTheme()
 const { user, logout, isAuthenticated, isAdmin, isGuest } = useAuth()
@@ -21,6 +22,11 @@ const route = useRoute()
 // Guest gallery data (only loaded when user is guest)
 const guestGalleries = ref<Array<{ id: number; name: string; imageCount?: number }>>([])
 const guestGalleriesLoading = ref(false)
+
+// Whether to offer the guest "Search Artwork" link. Uses the SAME helper the page
+// uses, so the link can never appear for a guest whose /search-artwork navigation
+// is then refused.
+const guestSearchAvailable = computed(() => isGuestSearchAvailable(guestGalleries.value))
 
 // Guest unread-message badge for the "My Activity" sidebar link
 const guestUnreadCount = ref(0)
@@ -321,6 +327,18 @@ async function handleLogout() {
               >
                 {{ guestUnreadCount }}
               </span>
+            </NuxtLink>
+          </li>
+          <!-- Search Artwork (guests only, gated — see guestSearchAvailable) -->
+          <li v-if="isGuest && guestSearchAvailable">
+            <NuxtLink
+              to="/search-artwork"
+              class="flex items-center gap-3 px-3 py-2 rounded-md transition-colors"
+              active-class="bg-blue-100 dark:bg-blue-900/20 text-blue-700 dark:text-blue-300"
+              inactive-class="text-gray-600 dark:text-gray-400 hover:bg-gray-50 dark:hover:bg-gray-700/50"
+            >
+              <Search class="w-4 h-4 opacity-80 flex-shrink-0" />
+              <span class="text-sm font-normal truncate">Search Artwork</span>
             </NuxtLink>
           </li>
           <!-- Galleries section (authenticated users only) -->

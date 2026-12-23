@@ -40,6 +40,17 @@ class SearchRequest(BaseModel):
     preview_size: int = Field(default=540, ge=64, le=2048, description="Preview dimension")
     min_similarity: float = Field(default=0.25, ge=0.0, le=1.0, description="Minimum similarity threshold")
     offset: int = Field(default=0, ge=0, description="Offset for pagination")
+    # Optional allow-list of file ids the caller may see. None (the default) means
+    # unrestricted, preserving today's behaviour for the admin /files route.
+    #
+    # WHO DECIDES THE ALLOW-LIST: the Nuxt server, never this service. This process
+    # has no session, so it cannot know what a caller may access; it only honours the
+    # list it is given. POST /api/galleries/search resolves the viewer's accessible
+    # galleries and passes their file ids here.
+    file_ids: Optional[List[str]] = Field(
+        default=None,
+        description="Restrict results to these file ids (None = unrestricted)"
+    )
 
 
 class SearchResponse(BaseModel):
@@ -191,14 +202,20 @@ async def search(request: SearchRequest):
         top_k=request.top_k,
         preview_size=request.preview_size,
         min_similarity=request.min_similarity,
-        offset=request.offset
+        offset=request.offset,
+        file_ids=request.file_ids
     )
     
-    # Add pagination info to response
+    # Add pagination info to response.
+    #
+    # has_more is taken from the search layer rather than recomputed here. The old
+    # `len(results) >= top_k` heuristic is wrong when a file_ids allow-list is in
+    # play: a page can legitimately come back shorter than top_k while matches
+    # remain, which would truncate the guest's results.
     response_data = {
         "results": result["results"],
         "query_time_ms": result["query_time_ms"],
-        "has_more": len(result["results"]) >= request.top_k,
+        "has_more": result.get("has_more", len(result["results"]) >= request.top_k),
         "total_matching": result.get("total_matching", None),
         "min_similarity": request.min_similarity
     }

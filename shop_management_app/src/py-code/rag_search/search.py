@@ -40,7 +40,8 @@ class RAGSearch:
     
     def search(self, query: str, top_k: int = 24,
                preview_size: int = 540, min_similarity: float = 0.30,
-               offset: int = 0) -> Dict:
+               offset: int = 0,
+               file_ids: Optional[List[str]] = None) -> Dict:
         """
         Perform semantic search.
         
@@ -50,7 +51,9 @@ class RAGSearch:
             preview_size: Preview image size.
             min_similarity: Minimum similarity threshold (0.0 to 1.0).
             offset: Number of top results to skip (for pagination).
-            
+            file_ids: Optional allow-list of file ids the caller may see. None means
+                unrestricted (today's behaviour, used by the admin /files route).
+                
         Returns:
             Dict with 'results' list, 'query_time_ms', 'has_more', and 'total_matching'.
         """
@@ -72,16 +75,39 @@ class RAGSearch:
             elapsed = (time.time() - start_time) * 1000
             return {"results": [], "query_time_ms": round(elapsed, 2), "has_more": False, "total_matching": 0}
         
-        file_ids = self.tfidf_index.file_ids
+        file_ids_index = self.tfidf_index.file_ids
         
         # Compute cosine similarity
         similarities = self._compute_similarity(query_embedding, file_embeddings)
+        
+        # ── Apply the allow-list BEFORE sorting ──────────────────────────────
+        # This ordering is load-bearing. Filtering after pagination would break
+        # three things at once:
+        #   1. total_matching would count files the caller may not see, leaking
+        #      the size of the rest of the corpus;
+        #   2. has_more would stay True long after the caller's own matches ran
+        #      out, so infinite scroll would keep fetching;
+        #   3. a page could come back EMPTY while more pages remained, because
+        #      every hit on it belonged to someone else.
+        # Masking the similarity vector first keeps top_k, offset and
+        # total_matching consistent by construction.
+        if file_ids is not None:
+            allowed = {str(fid) for fid in file_ids}
+            # An empty allow-list means "nothing visible", which is a legitimate
+            # answer (a guest whose access was just revoked) — not "unrestricted".
+            keep = np.array(
+                [str(fid) in allowed for fid in file_ids_index],
+                dtype=bool
+            )
+            similarities = np.where(keep, similarities, -np.inf)
         
         # Sort by similarity descending
         sorted_indices = np.argsort(similarities)[::-1]
         sorted_scores = similarities[sorted_indices]
         
         # Filter by minimum similarity
+        # Files masked out above carry -inf and fall away here, so the threshold
+        # does the masking for us — no second condition needed.
         above_threshold_mask = sorted_scores >= min_similarity
         filtered_indices = sorted_indices[above_threshold_mask]
         filtered_scores = sorted_scores[above_threshold_mask]
@@ -93,7 +119,7 @@ class RAGSearch:
         paginated_scores = filtered_scores[offset:offset + top_k]
         
         # Fetch file metadata
-        paginated_file_ids = [file_ids[i] for i in paginated_indices]
+        paginated_file_ids = [file_ids_index[i] for i in paginated_indices]
         file_metadata = self.database.get_file_metadata(paginated_file_ids)
         
         # Build metadata lookup
@@ -102,7 +128,7 @@ class RAGSearch:
         # Build results
         results = []
         for idx, score in zip(paginated_indices, paginated_scores):
-            file_id = file_ids[idx]
+            file_id = file_ids_index[idx]
             metadata = metadata_map.get(file_id, {})
             
             result = {

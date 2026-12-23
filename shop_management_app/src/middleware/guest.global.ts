@@ -61,8 +61,8 @@ export default defineNuxtRouteMiddleware(async (to, from) => {
   }
 
   // Allowed routes for guests: guest portal, gallery viewer, my-activity
-  // dashboard, login, root
-  const allowedPaths = ['/guest', '/gallery', '/my-activity', '/login', '/']
+  // dashboard, guest artwork search, login, root
+  const allowedPaths = ['/guest', '/gallery', '/my-activity', '/search-artwork', '/login', '/']
 
   // Check if current path is allowed for guests
   const isAllowed = allowedPaths.some((path) => {

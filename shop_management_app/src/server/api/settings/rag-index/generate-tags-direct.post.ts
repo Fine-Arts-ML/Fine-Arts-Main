@@ -22,8 +22,19 @@ import {
   buildUserInstruction,
   applyThinkingFlag,
 } from '~/server/utils/generationPrompts'
+import type { Viewer } from '~/server/utils/guestScope'
+import { requireOperator } from '~/server/utils/requireRole'
 
 export default defineEventHandler(async (event: any) => {
+  // OPERATORS ONLY (added 2026-12-23).
+  //
+  // This endpoint previously read NO user at all: it went straight from readBody()
+  // to the LLM. Because server/middleware/admin.ts deliberately passes non-admins
+  // through and guest.global.ts is client-side only, any authenticated guest could
+  // call it with arbitrary file_ids and spend the operator's paid LLM quota, with a
+  // caller-supplied custom_prompt. Guard FIRST, before the body is read.
+  requireOperator(event.context?.user as Viewer | null | undefined)
+
   // Get configuration from the shared AI settings (App Settings → AI Settings)
   const aiSettings = await getAiSettings()
   const aiEndpoint = buildChatCompletionsUrl(aiSettings)
