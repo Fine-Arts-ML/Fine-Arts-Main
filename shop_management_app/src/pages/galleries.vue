@@ -176,7 +176,20 @@ function guestNamesFor(galleryId: number): string[] {
   return guestsByGallery.value.get(galleryId) || []
 }
 
-/** Open the guest-access directory, optionally narrowed to one gallery. */
+/** Name of the gallery the guest-access dialog is scoped to, for its header. */
+const focusedGalleryName = computed(() => {
+  if (!guestAccessFocusGalleryId.value) return undefined
+  return galleries.value.find((g: Gallery) => g.id === guestAccessFocusGalleryId.value)?.name
+})
+
+/**
+ * Open the guest-access dialog.
+ *
+ * Passing a galleryId scopes it to that gallery — a flat list of who can view it.
+ * Omitting it opens the full directory instead. The two are deliberately different
+ * views rather than one view with a filter, so the scoped one shows no gallery
+ * breakdown and no gallery search.
+ */
 function openGuestAccess(galleryId?: number) {
   guestAccessFocusGalleryId.value = galleryId ?? null
   showGuestAccess.value = true
@@ -562,23 +575,7 @@ function closeAccessManagement() {
             </Button>
             <!-- The inverse view, scoped to THIS gallery: which guests can reach it.
                  Complements Manage Access, which only lists explicit grants. -->
-            <Button variant="outline" @click="openGuestAccess(selectedGallery.id)">
-              <UserSearch class="w-4 h-4 mr-2" />
-              Guest Access
-              <span
-                v-if="guestNamesFor(selectedGallery.id).length"
-                class="ml-2 rounded-full px-2 py-0.5 text-xs font-medium bg-blue-100 text-blue-800 dark:bg-blue-900/30 dark:text-blue-300"
-              >
-                {{ guestNamesFor(selectedGallery.id).length }}
-              </span>
-            </Button>
-            <span
-              v-if="guestNamesFor(selectedGallery.id).length"
-              class="text-xs text-muted-foreground truncate max-w-xs"
-              :title="guestNamesFor(selectedGallery.id).join(', ')"
-            >
-              {{ guestNamesFor(selectedGallery.id).join(', ') }}
-            </span>
+           
           </div>
 
           <!-- Gallery Images Grid (Dynamic Columns) -->
@@ -748,9 +745,20 @@ function closeAccessManagement() {
       </DialogContent>
     </Dialog>
 
-    <!-- Access Management Panel Dialog -->
+    <!--
+      `max-h-[75vh]` rather than `h-[75vh]`, and NO fixed height on the panel: a fixed
+      height stretched a one-guest list across most of the viewport and stranded the
+      footer far below it. The panel owns its own `max-h-[75vh]` + internal scroller, so
+      a short list fits its content and a long one still scrolls. `overflow-hidden` keeps
+      the panel's rounded corners from bleeding past the dialog frame.
+    -->
     <Dialog v-model:open="showAccessManagement">
-      <DialogContent class="max-w-3xl h-[75vh] p-0" :open="showAccessManagement">
+      <!-- max-w-3xl: the access table carries four columns (Guest / Username /
+           Granted / Actions), which the previous two-column card layout did not need. -->
+      <DialogContent
+        class="max-w-3xl p-0 overflow-hidden flex flex-col"
+        :open="showAccessManagement"
+      >
         <AccessManagementPanel
           v-if="showAccessManagement && selectedGalleryId"
           :gallery-id="selectedGalleryId"
@@ -777,16 +785,24 @@ function closeAccessManagement() {
       </DialogContent>
     </Dialog>
 
-    <!-- Guest Access Directory Dialog — the inverse view: which galleries a guest
-         can reach, searchable from either side -->
+    <!-- Guest Access dialog. TWO views, one component:
+           scoped    (a gallery id)    → who can view THIS gallery
+           directory (no gallery id)   → which galleries each guest can reach
+         Same sizing contract as the access panel: no fixed height, the panel owns
+         max-h plus its own scroller. -->
     <Dialog v-model:open="showGuestAccess">
-      <DialogContent class="max-w-4xl p-0" :open="showGuestAccess">
+      <DialogContent
+        class="p-0 overflow-hidden flex flex-col"
+        :class="guestAccessFocusGalleryId ? 'max-w-xl' : 'max-w-4xl'"
+        :open="showGuestAccess"
+      >
         <!-- Keyed on the scope: the composable fixes galleryId at construction, so
              switching from one gallery to another must remount, not just re-render. -->
         <GuestAccessMatrix
           v-if="showGuestAccess"
           :key="guestAccessFocusGalleryId ?? 'all'"
           :gallery-id="guestAccessFocusGalleryId ?? undefined"
+          :gallery-name="focusedGalleryName"
           @close="showGuestAccess = false"
         />
       </DialogContent>

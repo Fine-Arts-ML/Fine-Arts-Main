@@ -35,7 +35,14 @@ export default defineEventHandler(async (event) => {
       throw createError({ statusCode: 403, statusMessage: 'You do not have permission to manage this gallery' })
     }
 
-    // Get access list with guest info (including display name from ocAccounts)
+    // Access list with BOTH the guest's and the granter's identity.
+    //
+    // grantedByName was never selected here, so the client's
+    // `entry.grantedByName || 'Admin'` always took its fallback branch and every row
+    // read "Admin" regardless of who actually granted it. Resolved via a correlated
+    // subquery rather than a second join on oc_accounts: the query already joins
+    // oc_accounts for the GUEST, and joining the same table twice under different
+    // aliases is the kind of thing Drizzle resolves ambiguously.
     const accessList = await db.select({
       galleryId: galleryAccess.galleryId,
       guestUserId: galleryAccess.guestUserId,
@@ -43,25 +50,34 @@ export default defineEventHandler(async (event) => {
       grantedAt: galleryAccess.grantedAt,
       guestName: userAccounts.nextcloudUid,
       guestAccountData: ocAccounts.data,
+      granterUid: sql<string | null>`(
+        SELECT g.nextcloud_uid FROM ${userAccounts} g WHERE g.id = ${galleryAccess.grantedById}
+      )`,
+      granterAccountData: sql<string | null>`(
+        SELECT a.data FROM ${ocAccounts} a
+        INNER JOIN ${userAccounts} g ON g.nextcloud_uid = a.uid
+        WHERE g.id = ${galleryAccess.grantedById}
+      )`,
     }).from(galleryAccess)
       .leftJoin(userAccounts, eq(galleryAccess.guestUserId, userAccounts.id))
       .leftJoin(ocAccounts, eq(userAccounts.nextcloudUid, ocAccounts.uid))
       .where(eq(galleryAccess.galleryId, galleryId))
 
-    const result = accessList.map(a => {
-      const displayName = a.guestAccountData ? getDisplayNameFromData(a.guestAccountData) : undefined
-      console.log('[gallery-access] guestUserId:', a.guestUserId, 'nextcloudUid:', a.guestName, 'accountData:', a.guestAccountData?.substring(0, 100), 'displayName:', displayName)
-      return {
-        galleryId: a.galleryId,
-        guestUserId: a.guestUserId,
-        grantedById: a.grantedById,
-        grantedAt: a.grantedAt.toISOString(),
-        guestName: a.guestName,
-        guestDisplayname: displayName,
-      }
-    })
-    console.log('[gallery-access] Final result:', JSON.stringify(result))
-    return result
+    return accessList.map(a => ({
+      galleryId: a.galleryId,
+      guestUserId: a.guestUserId,
+      grantedById: a.grantedById,
+      grantedAt: a.grantedAt.toISOString(),
+      guestName: a.guestName,
+      guestDisplayname: a.guestAccountData
+        ? getDisplayNameFromData(a.guestAccountData) || undefined
+        : undefined,
+      // Display name first, uid as the fallback — matching how guests are rendered,
+      // so the two columns are comparable.
+      grantedByName: (a.granterAccountData
+        ? getDisplayNameFromData(a.granterAccountData)
+        : '') || a.granterUid || undefined,
+    }))
   } catch (error: any) {
     if (error.statusCode) throw error
     console.error('[get-gallery-access] Error:', error)

@@ -1,10 +1,15 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, inject, type Ref } from 'vue'
+import { computed, onMounted, onUnmounted, watch, inject, type Ref } from 'vue'
 import { cn } from '~/lib/utils'
 
 interface Props {
   class?: string
   open?: boolean
+  /**
+   * Suppress the built-in Escape-to-close. Set when a nested layer owns the key
+   * (a combobox dropdown, a full-screen viewer) so Escape reaches that layer first.
+   */
+  escapeDisabled?: boolean
 }
 
 const props = defineProps<Props>()
@@ -33,12 +38,46 @@ function onOverlayClick(event: MouseEvent) {
   }
 }
 
+/**
+ * Close on Escape.
+ *
+ * The listener is attached to `document` for the component's whole life, NOT only
+ * while open: this component is always mounted (the `v-if` lives inside its own
+ * template), so an onMounted-inside-a-v-if listener would never fire at all. Every
+ * handler therefore re-checks `isOpen` before acting.
+ *
+ * `stopPropagation` gives the intended two-stage flow — a nested control (e.g. a
+ * combobox) that consumes the key first keeps the dialog open, and the NEXT Escape
+ * closes the dialog. Listeners on `document` fire in bubble phase, so a descendant
+ * that calls stopPropagation preempts this one.
+ *
+ * `escapeDisabled` opts a consumer out, for when a higher layer (a nested modal, a
+ * full-screen viewer) owns the keypress.
+ */
+function onDocumentKeydown(event: KeyboardEvent) {
+  if (event.key !== 'Escape') return
+  if (!isOpen.value) return
+  if (props.escapeDisabled) return
+
+  event.stopPropagation()
+  emit('close')
+  emit('update:open', false)
+}
+
 onMounted(() => {
   document.body.style.overflow = 'hidden'
+  document.addEventListener('keydown', onDocumentKeydown)
 })
 
 onUnmounted(() => {
   document.body.style.overflow = ''
+  document.removeEventListener('keydown', onDocumentKeydown)
+})
+
+// Restore body scroll only when the dialog actually closes; unmounting a sibling
+// must not re-enable scrolling behind a still-open dialog.
+watch(isOpen, (open) => {
+  document.body.style.overflow = open ? 'hidden' : ''
 })
 </script>
 

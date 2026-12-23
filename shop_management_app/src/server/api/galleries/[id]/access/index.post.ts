@@ -1,8 +1,9 @@
 // Grant access to a guest for a gallery
 import { db } from '~/lib/db'
 import { galleryAccess, galleries } from '~/lib/gallery-schema'
-import { userAccounts } from '~/lib/auth-schema'
+import { userAccounts, ocAccounts } from '~/lib/auth-schema'
 import { eq, and } from 'drizzle-orm'
+import { getDisplayNameFromData } from '~/server/utils/auth'
 
 export default defineEventHandler(async (event) => {
   try {
@@ -78,11 +79,58 @@ export default defineEventHandler(async (event) => {
       })
       .returning()
 
+    // Resolve the display names for the response.
+    //
+    // The insert can only ever return the junction's own columns, so returning it
+    // directly left guestName/guestDisplayname/grantedByName undefined. The client
+    // pushes that object straight into its access list, so the new row rendered as
+    // "User 5" instead of the guest's real name — and the list only ever showed the
+    // correct name after a full refetch.
+    //
+    // This mirrors GET /api/galleries/:id/access so both surfaces return the same
+    // shape, and the client can append without a second round-trip.
+    const [enriched] = await db
+      .select({
+        guestName: userAccounts.nextcloudUid,
+        guestAccountData: ocAccounts.data,
+      })
+      .from(userAccounts)
+      .leftJoin(ocAccounts, eq(userAccounts.nextcloudUid, ocAccounts.uid))
+      .where(eq(userAccounts.id, guestUserId))
+      .limit(1)
+
+    // The granter's display name, resolved separately rather than via a join: the
+    // caller is already loaded (event.context.user), and this keeps the query above
+    // to a single row instead of a correlated subquery over oc_accounts.
+    let grantedByName: string | undefined
+    if (grantedBy === user.id) {
+      grantedByName = user.nextcloudUid
+    } else {
+      const [granter] = await db
+        .select({
+          uid: userAccounts.nextcloudUid,
+          accountData: ocAccounts.data,
+        })
+        .from(userAccounts)
+        .leftJoin(ocAccounts, eq(userAccounts.nextcloudUid, ocAccounts.uid))
+        .where(eq(userAccounts.id, grantedBy))
+        .limit(1)
+
+      grantedByName = granter?.accountData
+        ? getDisplayNameFromData(granter.accountData) || undefined
+        : granter?.uid
+    }
+
     return {
       galleryId: newAccess[0].galleryId,
       guestUserId: newAccess[0].guestUserId,
       grantedById: newAccess[0].grantedById,
       grantedAt: newAccess[0].grantedAt.toISOString(),
+      guestName: enriched?.guestName ?? guestResult[0].nextcloudUid,
+      guestDisplayname: enriched?.guestAccountData
+        ? getDisplayNameFromData(enriched.guestAccountData) || undefined
+        : undefined,
+      grantedByName,
     }
   } catch (error: any) {
     if (error.statusCode) throw error

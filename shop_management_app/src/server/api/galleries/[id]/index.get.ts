@@ -3,7 +3,7 @@ import { db } from '~/lib/db'
 import { galleries, galleryImages, galleryAccess, galleryImageCaptions, captions } from '~/lib/gallery-schema'
 import { ocFilecache } from '~/lib/nextcloud-schema'
 import { ocAccounts } from '~/lib/auth-schema'
-import { eq, and, asc, or, inArray, isNull } from 'drizzle-orm'
+import { eq, and, asc, or, inArray, isNull, sql } from 'drizzle-orm'
 import { Pool } from 'pg'
 import { getDisplayNameFromData } from '~/server/utils/auth'
 
@@ -202,7 +202,15 @@ export default defineEventHandler(async (event) => {
       }
     }
 
-    // Get access list with guest info
+    // Get access list with guest AND granter info.
+    //
+    // This is the list the Manage Access panel is seeded from, so it has to carry
+    // grantedByName — the panel used to render `grantedByName || 'Admin'`, which meant
+    // every row claimed "Admin" because this endpoint never resolved a granter at all.
+    //
+    // Correlated subqueries rather than a second join on oc_accounts: the query already
+    // joins oc_accounts for the guest, and joining one table twice under different
+    // aliases is exactly where Drizzle resolves an ambiguous column.
     const { userAccounts } = await import('~/lib/auth-schema')
     const accessList = await db.select({
       galleryId: galleryAccess.galleryId,
@@ -211,6 +219,14 @@ export default defineEventHandler(async (event) => {
       grantedAt: galleryAccess.grantedAt,
       guestName: userAccounts.nextcloudUid,
       guestAccountData: ocAccounts.data,
+      granterUid: sql<string | null>`(
+        SELECT g.nextcloud_uid FROM ${userAccounts} g WHERE g.id = ${galleryAccess.grantedById}
+      )`,
+      granterAccountData: sql<string | null>`(
+        SELECT a.data FROM ${ocAccounts} a
+        INNER JOIN ${userAccounts} g ON g.nextcloud_uid = a.uid
+        WHERE g.id = ${galleryAccess.grantedById}
+      )`,
     }).from(galleryAccess)
       .leftJoin(userAccounts, eq(galleryAccess.guestUserId, userAccounts.id))
       .leftJoin(ocAccounts, eq(userAccounts.nextcloudUid, ocAccounts.uid))
@@ -225,6 +241,11 @@ export default defineEventHandler(async (event) => {
         grantedAt: a.grantedAt.toISOString(),
         guestName: a.guestName,
         guestDisplayname: displayName,
+        // Display name first, uid as the fallback — matching how guests are rendered,
+        // so the two identity columns are comparable.
+        grantedByName: (a.granterAccountData
+          ? getDisplayNameFromData(a.granterAccountData)
+          : '') || a.granterUid || undefined,
       }
     })
 
