@@ -77,7 +77,21 @@ export default defineEventHandler(async (event) => {
       imageCountMap.set(row.galleryId, row.count)
     }
 
-    // Combine galleries with their image counts
+    // Fetch guest counts per gallery, so the list can show AT A GLANCE which
+    // galleries have guests and how many. Guests are searchable/filterable by
+    // gallery name below; this count is what makes that pairing legible.
+    const guestCountsResult = await db.select({
+      galleryId: galleryAccess.galleryId,
+      guestCount: sql<number>`COUNT(DISTINCT ${galleryAccess.guestUserId})`.mapWith(Number),
+    }).from(galleryAccess)
+      .groupBy(galleryAccess.galleryId)
+
+    const guestCountMap = new Map<number, number>()
+    for (const row of guestCountsResult) {
+      guestCountMap.set(row.galleryId, row.guestCount)
+    }
+
+    // Combine galleries with their image and guest counts
     return galleryList.map(g => ({
       id: g.id,
       name: g.name,
@@ -88,6 +102,7 @@ export default defineEventHandler(async (event) => {
       createdAt: g.createdAt.toISOString(),
       updatedAt: g.updatedAt.toISOString(),
       imageCount: imageCountMap.get(g.id) ?? 0,
+      guestCount: guestCountMap.get(g.id) ?? 0,
     }))
   } catch (error: any) {
     if (error.statusCode) throw error

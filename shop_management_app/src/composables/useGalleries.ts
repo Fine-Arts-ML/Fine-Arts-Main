@@ -58,6 +58,10 @@ export interface Gallery {
   isActive: boolean
   createdAt: string
   updatedAt: string
+  /** Number of guests with access — returned by GET /api/galleries. */
+  guestCount?: number
+  /** Number of images in the gallery. */
+  imageCount?: number
 }
 
 export interface GalleryDetail extends Gallery {
@@ -66,7 +70,10 @@ export interface GalleryDetail extends Gallery {
 }
 
 export function useGalleries() {
-  const galleries = ref<Gallery[]>([])
+  // The UNFILTERED list. `galleries` (below) is derived from this and is therefore
+  // already narrowed by searchQuery — which makes it the wrong source for any filter
+  // that has to consider MORE than name/description (e.g. matching attached guests).
+  const allGalleries = ref<Gallery[]>([])
   const currentGallery = ref<GalleryDetail | null>(null)
   const loading = ref(false)
   const error = ref<string | null>(null)
@@ -74,10 +81,10 @@ export function useGalleries() {
 
   // Filtered galleries based on search
   const filteredGalleries = computed(() => {
-    if (!searchQuery.value) return galleries.value
+    if (!searchQuery.value) return allGalleries.value
     const query = searchQuery.value.toLowerCase()
-    return galleries.value.filter(g => 
-      g.name.toLowerCase().includes(query) || 
+    return allGalleries.value.filter(g =>
+      g.name.toLowerCase().includes(query) ||
       g.description?.toLowerCase().includes(query)
     )
   })
@@ -88,7 +95,7 @@ export function useGalleries() {
     error.value = null
     try {
       const response = await $fetch<Gallery[]>('/api/galleries')
-      galleries.value = response
+      allGalleries.value = response
       return response
     } catch (e: any) {
       error.value = e.message || 'Failed to fetch galleries'
@@ -107,9 +114,9 @@ export function useGalleries() {
       currentGallery.value = gallery
       
       // Also update in the list
-      const index = galleries.value.findIndex((g: Gallery) => g.id === id)
+      const index = allGalleries.value.findIndex((g: Gallery) => g.id === id)
       if (index !== -1) {
-        galleries.value[index] = gallery
+        allGalleries.value[index] = gallery
       }
       
       return gallery
@@ -130,7 +137,7 @@ export function useGalleries() {
         method: 'POST',
         body: { name, description },
       })
-      galleries.value.push(gallery)
+      allGalleries.value.push(gallery)
       return gallery
     } catch (e: any) {
       error.value = e.message || 'Failed to create gallery'
@@ -150,9 +157,9 @@ export function useGalleries() {
         body: data,
       })
       // Update in list
-      const index = galleries.value.findIndex((g: Gallery) => g.id === id)
+      const index = allGalleries.value.findIndex((g: Gallery) => g.id === id)
       if (index !== -1) {
-        galleries.value[index] = gallery
+        allGalleries.value[index] = gallery
       }
       // Update current if same
       if (currentGallery.value?.id === id) {
@@ -175,7 +182,7 @@ export function useGalleries() {
       await $fetch(`/api/galleries/${id}`, {
         method: 'DELETE',
       })
-      galleries.value = galleries.value.filter((g: Gallery) => g.id !== id)
+      allGalleries.value = allGalleries.value.filter((g: Gallery) => g.id !== id)
       if (currentGallery.value?.id === id) {
         currentGallery.value = null
       }
@@ -189,20 +196,22 @@ export function useGalleries() {
 
   // Toggle gallery active status
   async function toggleGalleryStatus(id: number): Promise<Gallery> {
-    const gallery = galleries.value.find((g: Gallery) => g.id === id)
+    const gallery = allGalleries.value.find((g: Gallery) => g.id === id)
     if (!gallery) throw new Error('Gallery not found')
     return updateGallery(id, { isActive: !gallery.isActive })
   }
 
   // Reset state
   function reset() {
-    galleries.value = []
+    allGalleries.value = []
     currentGallery.value = null
     error.value = null
   }
 
   return {
     galleries: computed(() => filteredGalleries.value),
+    /** The UNFILTERED list — required by any filter that considers more than name/description. */
+    allGalleries: computed(() => allGalleries.value),
     filteredGalleries,
     searchQuery,
     currentGallery,

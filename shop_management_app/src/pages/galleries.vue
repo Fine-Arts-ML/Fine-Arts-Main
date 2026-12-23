@@ -22,6 +22,7 @@ import {
   Loader2,
   FolderOpen,
   LayoutGrid,
+  UserSearch,
 } from 'lucide-vue-next'
 import Button from '~/components/ui/Button.vue'
 import Input from '~/components/ui/Input.vue'
@@ -35,13 +36,18 @@ import DialogFooter from '~/components/ui/DialogFooter.vue'
 import ImageAssignmentPanel from '~/components/gallery/ImageAssignmentPanel.vue'
 import AccessManagementPanel from '~/components/gallery/AccessManagementPanel.vue'
 import CaptionSelectorPanel from '~/components/gallery/CaptionSelectorPanel.vue'
+import GuestAccessMatrix from '~/components/gallery/GuestAccessMatrix.vue'
+import { useGalleryAccessDirectory } from '~/composables/useGalleryAccessDirectory'
 
 // Router for navigation
 const router = useRouter()
 
 // Use composables
 const {
-  galleries,
+  // `allGalleries` (not `galleries`) is deliberately used for the list: `galleries`
+  // is already narrowed by searchQuery on gallery name/description, which would empty
+  // the list before the guest-name matching below ever runs.
+  allGalleries: galleries,
   loading,
   error,
   searchQuery,
@@ -82,6 +88,17 @@ const galleryImagesForPanel = ref<GalleryImage[]>([])
 const showAccessManagement = ref(false)
 const galleryAccessForPanel = ref<GalleryAccessEntry[]>([])
 
+// Guest access directory — the inverse view: which galleries a guest can reach.
+// Loaded once on mount so the gallery list can show a guest count per gallery.
+const {
+  guests: guestAccessEntries,
+  loading: guestAccessLoading,
+  fetchGuestAccess,
+} = useGalleryAccessDirectory()
+const showGuestAccess = ref(false)
+/** Gallery the matrix should narrow to, or null for the all-galleries view. */
+const guestAccessFocusGalleryId = ref<number | null>(null)
+
 // Caption selector panel
 const showCaptionSelector = ref(false)
 const selectedCaptionImage = ref<{
@@ -101,9 +118,80 @@ function handleColumnInputChange(event: Event) {
   setColumnCount(parseInt(target.value, 10))
 }
 
-// Load galleries on mount
+// --- Guest ⇄ gallery cross-referencing ---------------------------------------
+// The gallery list search used to match gallery names only. An operator with more
+// than one registered user needs to start from EITHER side — "what does Sophia have
+// access to?" — so the search also matches the guests attached to each gallery.
+//
+// Gallery ids per guest, derived from the directory the matrix uses. Keys are
+// gallery ids; values are the display names of the guests who can reach it.
+const guestsByGallery = computed(() => {
+  const map = new Map<number, string[]>()
+  for (const entry of guestAccessEntries.value) {
+    for (const link of entry.galleries) {
+      const names = map.get(link.id) || []
+      names.push(entry.displayName || entry.uid)
+      map.set(link.id, names)
+    }
+  }
+  return map
+})
+
+/** Gallery ids whose attached guests match the current search term. */
+const galleryIdsMatchingGuest = computed(() => {
+  const term = searchQuery.value.trim().toLowerCase()
+  if (!term) return null
+  const ids = new Set<number>()
+  for (const [galleryId, names] of guestsByGallery.value.entries()) {
+    if (names.some((n) => n.toLowerCase().includes(term))) ids.add(galleryId)
+  }
+  return ids
+})
+
+/**
+ * The galleries shown in the left list.
+ *
+ * A gallery matches when its NAME or DESCRIPTION matches (the pre-existing behaviour)
+ * OR when one of its ATTACHED GUESTS matches. Both are evaluated here rather than
+ * reusing `useGalleries`'s own `filteredGalleries`, because that one only ever looks
+ * at name/description — filtering on it first would empty the list before the guest
+ * match could run, so searching a guest name would show nothing at all.
+ */
+const visibleGalleries = computed(() => {
+  const term = searchQuery.value.trim().toLowerCase()
+  if (!term) return galleries.value
+
+  const guestMatches = galleryIdsMatchingGuest.value
+  return galleries.value.filter((g: Gallery) => {
+    if (guestMatches?.has(g.id)) return true
+    return (
+      g.name.toLowerCase().includes(term) ||
+      (g.description?.toLowerCase().includes(term) ?? false)
+    )
+  })
+})
+
+/** Display names of the guests attached to a gallery. */
+function guestNamesFor(galleryId: number): string[] {
+  return guestsByGallery.value.get(galleryId) || []
+}
+
+/** Open the guest-access directory, optionally narrowed to one gallery. */
+function openGuestAccess(galleryId?: number) {
+  guestAccessFocusGalleryId.value = galleryId ?? null
+  showGuestAccess.value = true
+}
+
+// Load galleries on mount, plus the guest directory so the list can cross-reference
+async function loadAll() {
+  await Promise.all([
+    fetchGalleries().catch(() => undefined),
+    fetchGuestAccess().catch(() => undefined),
+  ])
+}
+
 onMounted(async () => {
-  await fetchGalleries()
+  await loadAll()
 })
 
 // Watch for gallery selection changes
@@ -184,6 +272,9 @@ async function refreshGalleryData() {
   if (selectedGalleryId.value) {
     await fetchGallery(selectedGalleryId.value)
   }
+  // Keep the guest directory in step — the list's guest chips and the cross-search
+  // both read from it, so a grant made in the Access panel must not leave them stale.
+  await fetchGuestAccess().catch(() => undefined)
 }
 
 // Toggle preview mode - navigates to guest gallery viewer
@@ -320,10 +411,16 @@ function closeAccessManagement() {
               <p class="text-sm text-muted-foreground">Create and manage picture galleries</p>
             </div>
           </div>
-          <Button @click="showNewGalleryDialog = true">
-            <Plus class="w-4 h-4 mr-2" />
-            New Gallery
-          </Button>
+          <div class="flex items-center gap-2">
+            <Button variant="outline" @click="openGuestAccess">
+              <UserSearch class="w-4 h-4 mr-2" />
+              Guest Access
+            </Button>
+            <Button @click="showNewGalleryDialog = true">
+              <Plus class="w-4 h-4 mr-2" />
+              New Gallery
+            </Button>
+          </div>
         </div>
       </div>
     </div>
@@ -344,7 +441,7 @@ function closeAccessManagement() {
           <Search class="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground" />
           <Input
             v-model="searchQuery"
-            placeholder="Search galleries..."
+            placeholder="Search galleries or guests..."
             class="pl-9"
           />
         </div>
@@ -355,12 +452,12 @@ function closeAccessManagement() {
 
         <div v-else class="space-y-2">
           <div
-            v-for="gallery in galleries"
+            v-for="gallery in visibleGalleries"
             :key="gallery.id"
             class="p-3 rounded-lg cursor-pointer transition-colors"
             :class="[
-              selectedGalleryId === gallery.id 
-                ? 'bg-primary/10 border border-primary/30' 
+              selectedGalleryId === gallery.id
+                ? 'bg-primary/10 border border-primary/30'
                 : 'hover:bg-muted/50 border border-transparent'
             ]"
             @click="selectedGalleryId = gallery.id"
@@ -368,17 +465,37 @@ function closeAccessManagement() {
             <div class="flex items-start justify-between">
               <div class="flex-1 min-w-0">
                 <h3 class="font-medium truncate">{{ gallery.name }}</h3>
-                <p class="text-xs text-muted-foreground mt-1">
-                  {{ (gallery as any).imageCount ?? ((gallery as GalleryDetail).images?.length || 0) }} images
+                <div class="flex items-center gap-2 mt-1 text-xs text-muted-foreground">
+                  <span>
+                    {{ (gallery as any).imageCount ?? ((gallery as GalleryDetail).images?.length || 0) }} images
+                  </span>
+                  <!-- Guest count + who they are, so access is legible without opening
+                       each gallery's Manage Access panel -->
+                  <button
+                    v-if="guestNamesFor(gallery.id).length"
+                    type="button"
+                    class="inline-flex items-center gap-1 rounded-full px-2 py-0.5 bg-blue-100 text-blue-800 dark:bg-blue-900/30 dark:text-blue-300 hover:bg-blue-200 dark:hover:bg-blue-900/50 transition-colors"
+                    :title="`Guests with access: ${guestNamesFor(gallery.id).join(', ')}`"
+                    @click.stop="openGuestAccess(gallery.id)"
+                  >
+                    <Users class="w-3 h-3" />
+                    {{ guestNamesFor(gallery.id).length }}
+                  </button>
+                </div>
+                <p
+                  v-if="guestNamesFor(gallery.id).length && searchQuery.trim()"
+                  class="text-[11px] text-blue-700 dark:text-blue-400 mt-1 truncate"
+                >
+                  matched guest: {{ guestNamesFor(gallery.id).join(', ') }}
                 </p>
               </div>
               <ChevronRight class="w-4 h-4 text-muted-foreground flex-shrink-0 ml-2" />
             </div>
           </div>
 
-          <div v-if="!loading && galleries.length === 0" class="text-center py-8 text-muted-foreground">
-            <p>No galleries yet</p>
-            <p class="text-sm mt-1">Create your first gallery to get started</p>
+          <div v-if="!loading && visibleGalleries.length === 0" class="text-center py-8 text-muted-foreground">
+            <p>{{ searchQuery.trim() ? 'No galleries or guests match your search' : 'No galleries yet' }}</p>
+            <p v-if="!searchQuery.trim()" class="text-sm mt-1">Create your first gallery to get started</p>
           </div>
         </div>
       </div>
@@ -434,7 +551,7 @@ function closeAccessManagement() {
           </div>
 
           <!-- Actions -->
-          <div class="flex flex-wrap gap-3 mb-6">
+          <div class="flex flex-wrap items-center gap-3 mb-6">
             <Button @click="openImageAssignment">
               <ImageIcon class="w-4 h-4 mr-2" />
               Assign Images
@@ -443,6 +560,25 @@ function closeAccessManagement() {
               <Users class="w-4 h-4 mr-2" />
               Manage Access
             </Button>
+            <!-- The inverse view, scoped to THIS gallery: which guests can reach it.
+                 Complements Manage Access, which only lists explicit grants. -->
+            <Button variant="outline" @click="openGuestAccess(selectedGallery.id)">
+              <UserSearch class="w-4 h-4 mr-2" />
+              Guest Access
+              <span
+                v-if="guestNamesFor(selectedGallery.id).length"
+                class="ml-2 rounded-full px-2 py-0.5 text-xs font-medium bg-blue-100 text-blue-800 dark:bg-blue-900/30 dark:text-blue-300"
+              >
+                {{ guestNamesFor(selectedGallery.id).length }}
+              </span>
+            </Button>
+            <span
+              v-if="guestNamesFor(selectedGallery.id).length"
+              class="text-xs text-muted-foreground truncate max-w-xs"
+              :title="guestNamesFor(selectedGallery.id).join(', ')"
+            >
+              {{ guestNamesFor(selectedGallery.id).join(', ') }}
+            </span>
           </div>
 
           <!-- Gallery Images Grid (Dynamic Columns) -->
@@ -637,6 +773,21 @@ function closeAccessManagement() {
           :current-captions="selectedCaptionImage.captions"
           @close="closeCaptionSelector"
           @update:captions="handleCaptionsUpdate"
+        />
+      </DialogContent>
+    </Dialog>
+
+    <!-- Guest Access Directory Dialog — the inverse view: which galleries a guest
+         can reach, searchable from either side -->
+    <Dialog v-model:open="showGuestAccess">
+      <DialogContent class="max-w-4xl p-0" :open="showGuestAccess">
+        <!-- Keyed on the scope: the composable fixes galleryId at construction, so
+             switching from one gallery to another must remount, not just re-render. -->
+        <GuestAccessMatrix
+          v-if="showGuestAccess"
+          :key="guestAccessFocusGalleryId ?? 'all'"
+          :gallery-id="guestAccessFocusGalleryId ?? undefined"
+          @close="showGuestAccess = false"
         />
       </DialogContent>
     </Dialog>
