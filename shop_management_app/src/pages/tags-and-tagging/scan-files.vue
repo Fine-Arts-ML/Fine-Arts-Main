@@ -42,93 +42,61 @@ interface FileInfo {
 const scanResults = ref<FileInfo[]>([])
 const isScanning = ref(false)
 
-// Unified selected file paths (works for both folder and individual file selections)
-const selectedFilePaths = ref<Set<string>>(new Set())
+/**
+ * THE SELECTION IS TAKEN FROM THE TREE, NOT RE-DERIVED.
+ *
+ * This page used to re-scan every selected file's PARENT FOLDER and then keep the
+ * rows whose `file_path` appeared in the selected set:
+ *
+ *   const allFiles = await performScan(folderPaths, userId)
+ *   const filtered = allFiles.filter(f => selectedPaths.has(f.file_path))
+ *
+ * Two faults stacked, and the second one is the one that produced the alert.
+ *
+ * 1. The tree's paths are INTERNAL (`files/Bre/Artwork/...`) while
+ *    `scan-directory` expects FRONTEND paths (`/Tom/Bre/Artwork/...`) and converts
+ *    them. Feeding it an internal path made `convertToFrontendPath()` strip a
+ *    segment that was not there, so the scan looked in the wrong place.
+ * 2. Whatever came back was compared against the INTERNAL path set, so **nothing
+ *    ever matched** — the filter emptied the list and the page reported
+ *    "No files found in the selected paths" for a selection that was right there
+ *    on screen.
+ *
+ * The fix is not to fix the comparison. `FileBrowserTree` loads the whole tree in
+ * ONE response that already contains fileid, name, size, mtime, mime type and the
+ * coverage booleans — everything the pipeline needs. Re-fetching it per folder was
+ * 71 round-trips' worth of work to arrive at a worse answer, and it is the same
+ * "re-derive what you already have" pattern that caused the per-directory request
+ * storm §8.3 of the findings document records.
+ *
+ * So: the tree emits the selected FILES, and this page passes them through.
+ */
+const selectedItems = ref<FileInfo[]>([])
 
-function handleSelectedFilesUpdate(files: Set<string>) {
-  selectedFilePaths.value = files
-  console.log('[scan-files] Selected file paths updated:', Array.from(files))
-}
-
-// Helper: Get unique parent folder paths from an array of file paths
-function getParentFolderPaths(filePaths: Set<string>): { folderPaths: string[]; userId: string } {
-  const folderSet = new Set<string>()
-  let userId = 'Tom'
-  
-  for (const filePath of filePaths) {
-    // Extract userId from path format: "/Tom/Malerei/..."
-    const pathParts = filePath.split('/')
-    if (pathParts.length >= 2 && pathParts[1]) {
-      userId = pathParts[1]
-    }
-    // Get parent folder (remove filename)
-    const parentFolder = filePath.substring(0, filePath.lastIndexOf('/'))
-    if (parentFolder) {
-      folderSet.add(parentFolder)
-    }
-  }
-  
-  return { folderPaths: Array.from(folderSet), userId }
-}
-
-// Helper: Filter scan results to only include selected file paths
-function filterToSelectedFiles(scanResults: FileInfo[], selectedPaths: Set<string>): FileInfo[] {
-  if (selectedPaths.size === 0) return scanResults
-  
-  return scanResults.filter(file => selectedPaths.has(file.file_path))
-}
-
-// Helper: Perform the actual scan and return results
-async function performScan(folderPaths: string[], userId: string): Promise<FileInfo[]> {
-  const allFiles: FileInfo[] = []
-  
-  for (const folderPath of folderPaths) {
-    const result = await $fetch('/api/settings/rag-index/scan-directory', {
-      method: 'GET',
-      params: { path: folderPath, userId, storageId: '1' },
-    })
-    
-    const scanData = result?.data || result
-    const files = scanData?.files || []
-    files.forEach((file: FileInfo) => allFiles.push(file))
-  }
-  
-  return allFiles
+function handleSelectedItemsUpdate(items: any[]) {
+  selectedItems.value = items as FileInfo[]
+  console.log('[scan-files] Selected items updated:', items.length)
 }
 
 async function handleProceed() {
-  // Always scan based on current selectedFilePaths to support re-selection
-  console.log('[scan-files] Proceed: selectedFilePaths:', Array.from(selectedFilePaths.value))
-  
-  if (selectedFilePaths.value.size === 0) {
+  if (selectedItems.value.length === 0) {
     alert('Please select files or folders first.')
     return
   }
-  
+
   isScanning.value = true
   try {
-    const { folderPaths, userId } = getParentFolderPaths(selectedFilePaths.value)
-    console.log('[scan-files] Proceed: Scanning parent folders for selected files:', folderPaths)
-    
-    const allFiles = await performScan(folderPaths, userId)
-    const filteredFiles = filterToSelectedFiles(allFiles, selectedFilePaths.value)
-    
-    console.log('[scan-files] Proceed: Scanned and filtered', filteredFiles.length, 'files')
-    scanResults.value = filteredFiles
-    setSelectedFiles(filteredFiles)
-    
-    if (filteredFiles.length === 0) {
-      alert('No files found in the selected paths. Please select files or folders.')
-      return
-    }
+    scanResults.value = selectedItems.value
+    setSelectedFiles(selectedItems.value)
+    console.log('[scan-files] Proceed: passing', selectedItems.value.length, 'selected files to the generator')
   } catch (error: any) {
-    console.error('[scan-files] Proceed: Scan failed:', error)
-    alert(`Failed to scan folders: ${error.message || 'Unknown error'}`)
+    console.error('[scan-files] Proceed: failed:', error)
+    alert(`Could not continue: ${error.message || 'Unknown error'}`)
     return
   } finally {
     isScanning.value = false
   }
-  
+
   // Navigate to the tags page
   console.log('[scan-files] Proceed: Navigating to tags page with', selectedFileIds.value.length, 'files')
   navigateTo('/tags-and-tagging/tags')
@@ -153,7 +121,7 @@ async function handleProceed() {
       <div class="p-4 flex-1 min-h-0">
         <FileBrowserTree
           :accessible-folders="[]"
-          @update:selected-files="handleSelectedFilesUpdate"
+          @update:selected-items="handleSelectedItemsUpdate"
           @proceed="handleProceed"
         />
       </div>

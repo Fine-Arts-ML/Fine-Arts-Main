@@ -2,6 +2,7 @@
 import { db } from '~/lib/db'
 import { galleryAccess, galleries } from '~/lib/gallery-schema'
 import { eq, and } from 'drizzle-orm'
+import { requireGalleryOperator } from '~/server/utils/galleryOperator'
 
 export default defineEventHandler(async (event) => {
   try {
@@ -31,9 +32,8 @@ export default defineEventHandler(async (event) => {
       throw createError({ statusCode: 404, statusMessage: 'Gallery not found' })
     }
 
-    if (user.role !== 'admin' && galleryResult[0].createdById !== user.id) {
-      throw createError({ statusCode: 403, statusMessage: 'You do not have permission to manage this gallery' })
-    }
+    // Admin and user share the workspace: either may revoke guest access.
+    requireGalleryOperator(user as any)
 
     // Revoke access
     await db.delete(galleryAccess)

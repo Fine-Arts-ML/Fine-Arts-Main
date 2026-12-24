@@ -16,7 +16,7 @@
  * tag-manager tabs came to disagree about scope in the first place
  * (APP-DOCUMENTATION-AND-FINDINGS §8.6), so the definition lives here once.
  *
- * ⚠️ The three file-id columns are NOT the same type and the casts are load
+ *  The three file-id columns are NOT the same type and the casts are load
  *    bearing — see the note in files/tree.get.ts. In short:
  *      oc_filecache.fileid                  bigint
  *      bre_gallery_image_captions.file_id   bigint   → compare directly

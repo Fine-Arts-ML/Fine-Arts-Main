@@ -31,7 +31,11 @@ import {
   ArrowUpDown
 } from 'lucide-vue-next'
 
-const { isAdmin, isAuthenticated } = useAuth()
+// `isAdmin` is no longer destructured: this page is reachable by `user` as well
+// as `admin` (see the `operator` middleware below), and nothing on it branches
+// on the role. Leaving an unused `isAdmin` here would invite the next reader to
+// re-add an admin-only gate that the middleware no longer applies.
+const { isAuthenticated } = useAuth()
 
 // ========== Image Preview ==========
 const { open: openPreview, close: closePreview, navigate: navigatePreview, state: previewState } = useImagePreview()
@@ -43,7 +47,12 @@ const isCreatingDescription = ref(false)
 
 definePageMeta({
   layout: 'default',
-  middleware: 'admin',
+  // Operators (admin OR user). This was `admin`, which meant a `user` could run
+  // the whole pipeline — Scan Files, Generator, Review Data all use
+  // `tags-pipeline` — and then be refused the one page where the result is
+  // applied. The three sibling pipeline pages already allowed `user`; this one
+  // was the outlier.
+  middleware: 'operator',
 })
 
 useHead({

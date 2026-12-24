@@ -8,6 +8,7 @@
 import { db } from '~/lib/db'
 import { galleryImageCaptions, galleryImages, galleries } from '~/lib/gallery-schema'
 import { eq, and, isNotNull } from 'drizzle-orm'
+import { requireGalleryOperator } from '~/server/utils/galleryOperator'
 
 export default defineEventHandler(async (event) => {
   try {
@@ -38,10 +39,8 @@ export default defineEventHandler(async (event) => {
       throw createError({ statusCode: 404, statusMessage: 'Gallery not found' })
     }
 
-    // Check if user owns the gallery or is admin
-    if (user.role !== 'admin' && galleryResult[0].createdById !== user.id) {
-      throw createError({ statusCode: 403, statusMessage: 'You do not have permission to modify this gallery' })
-    }
+    // Admin and user share the workspace: either may un-link any gallery caption.
+    requireGalleryOperator(user as any)
 
     // Verify the caption link exists for this image
     const captionCheck = await db.select()

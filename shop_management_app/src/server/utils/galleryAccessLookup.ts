@@ -47,9 +47,9 @@ export interface GalleryGuestAccessRow {
 /**
  * Every guest's gallery access, restricted to the galleries the viewer may manage.
  *
- * Admins see all galleries. A `user` only sees the galleries they created plus the
- * ones they were granted access to — mirroring GET /api/galleries and the per-gallery
- * access endpoints, so this can never widen what the rest of the UI shows.
+ * Admins and users see ALL galleries: the gallery tooling is shared, so a `user`
+ * must be able to see what an admin added and open a gallery they did not create.
+ * Guests are not in this lookup at all — they have no gallery to manage.
  */
 export async function buildGalleryGuestAccessRows(viewer: {
   id: number
@@ -152,19 +152,29 @@ export async function buildGalleryGuestAccessRows(viewer: {
 }
 
 /**
- * The gallery ids a viewer may manage: those they created, those they were granted,
- * or all of them for an admin.
+ * The gallery ids a viewer may manage.
+ *
+ * ADMIN AND USER ARE THE SAME HERE, deliberately. The gallery tooling is a shared
+ * workspace: an operator must be able to see what a colleague added and open a
+ * gallery they did not create. Narrowing this to "yours + granted" is what made a
+ * `user` see an empty list while an admin saw three galleries.
+ *
+ * Guests are excluded: they reach galleries through `getAccessibleGalleryIds()` in
+ * `guestScope.ts`, which is a different question ("what may this guest SEE") and is
+ * not widened by anything here.
  */
 export async function getManageableGalleryIds(viewer: {
   id: number
   role: string
   allowedGalleryIds?: number[]
 }): Promise<number[]> {
-  if (viewer.role === 'admin') {
+  if (viewer.role === 'admin' || viewer.role === 'user') {
     const rows = await db.select({ id: galleries.id }).from(galleries)
     return rows.map((r) => r.id)
   }
 
+  // Guests: their explicit grants plus the legacy jsonb allow-list. Both are
+  // honoured by every guest-side check, so counting one under-reports.
   const conditions = [eq(galleries.createdById, viewer.id)]
   const allowed = (viewer.allowedGalleryIds || []).map(Number)
   if (allowed.length > 0) conditions.push(inArray(galleries.id, allowed))

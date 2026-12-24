@@ -4,6 +4,7 @@ import { galleryAccess, galleries } from '~/lib/gallery-schema'
 import { userAccounts, ocAccounts } from '~/lib/auth-schema'
 import { eq, sql } from 'drizzle-orm'
 import { getDisplayNameFromData } from '~/server/utils/auth'
+import { requireGalleryOperator } from '~/server/utils/galleryOperator'
 
 export default defineEventHandler(async (event) => {
   try {
@@ -31,9 +32,8 @@ export default defineEventHandler(async (event) => {
       throw createError({ statusCode: 404, statusMessage: 'Gallery not found' })
     }
 
-    if (user.role !== 'admin' && galleryResult[0].createdById !== user.id) {
-      throw createError({ statusCode: 403, statusMessage: 'You do not have permission to manage this gallery' })
-    }
+    // Admin and user share the workspace, so either may view the guest list.
+    requireGalleryOperator(user as any)
 
     // Access list with BOTH the guest's and the granter's identity.
     //

@@ -60,3 +60,9 @@ src/py-code/tfidf-index
 src/rag-models
 docker-images-backup
 data/sessions
+
+# Local dev fallbacks for volume-backed state. In the container these live on the
+# `app-data` volume, never in the image: AI settings (server/utils/aiSettings.ts)
+# and generator job records (server/utils/generatorJobs.ts).
+.data
+.data/

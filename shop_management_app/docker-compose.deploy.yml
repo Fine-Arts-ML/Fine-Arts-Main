@@ -40,6 +40,13 @@ services:
       # Session cookie settings for HTTPS (Cloudflare Tunnel)
       - SESSION_COOKIE_SECURE=true
       - SESSION_COOKIE_SAMESITE=lax
+    volumes:
+      # Persistent app data. docker-compose.yml (the build stack) has always
+      # mounted this; the deploy stack did NOT, which meant AI Settings written
+      # through App Settings → AI Settings were silently lost on every container
+      # rebuild, and generator job results (server/utils/generatorJobs.ts) would
+      # not survive a restart either.
+      - app-data:/app/data
     depends_on:
       rag-search:
         condition: service_started
@@ -121,6 +128,7 @@ services:
       - shop-network
 
 volumes:
+  app-data:
   rag-models:
     driver: local
   tfidf-index:

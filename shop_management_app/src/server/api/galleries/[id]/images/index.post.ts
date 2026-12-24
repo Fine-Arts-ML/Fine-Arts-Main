@@ -3,6 +3,7 @@ import { db } from '~/lib/db'
 import { galleryImages, galleries } from '~/lib/gallery-schema'
 import { ocFilecache } from '~/lib/nextcloud-schema'
 import { eq, and, max as drizzleMax } from 'drizzle-orm'
+import { requireGalleryOperator } from '~/server/utils/galleryOperator'
 
 export default defineEventHandler(async (event) => {
   try {
@@ -38,9 +39,9 @@ export default defineEventHandler(async (event) => {
       throw createError({ statusCode: 404, statusMessage: 'Gallery not found' })
     }
 
-    if (user.role !== 'admin' && galleryResult[0].createdById !== user.id) {
-      throw createError({ statusCode: 403, statusMessage: 'You do not have permission to modify this gallery' })
-    }
+    // Admin and user share the workspace: either may add images to any gallery.
+    // This is the endpoint the "shared galleries" requirement is really about.
+    requireGalleryOperator(user as any)
 
     // Get max display order for this gallery
     const maxOrderResult = await db.select({

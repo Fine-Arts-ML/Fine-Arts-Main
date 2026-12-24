@@ -2,6 +2,7 @@
 import { db } from '~/lib/db'
 import { galleryImages, galleryAccess, galleries } from '~/lib/gallery-schema'
 import { eq, and } from 'drizzle-orm'
+import { requireGalleryOperator } from '~/server/utils/galleryOperator'
 
 export default defineEventHandler(async (event) => {
   try {
@@ -33,9 +34,8 @@ export default defineEventHandler(async (event) => {
       throw createError({ statusCode: 404, statusMessage: 'Gallery not found' })
     }
 
-    if (user.role !== 'admin' && galleryResult[0].createdById !== user.id) {
-      throw createError({ statusCode: 403, statusMessage: 'You do not have permission to modify this gallery' })
-    }
+    // Admin and user share the workspace: either may remove an image from any gallery.
+    requireGalleryOperator(user as any)
 
     // Delete the image from gallery
     await db.delete(galleryImages)

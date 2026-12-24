@@ -70,11 +70,44 @@ const emit = defineEmits<{
   'update:selectedFolders': [folders: Set<string>]
   'update:selectedFiles': [files: Set<string>]
   'update:selectedFileIds': [ids: Set<number>]
+  /**
+   * The selected FILES themselves, not just their ids or paths.
+   *
+   * The tree already holds everything the pipeline needs — fileid, name, size,
+   * mtime, mime type and the three coverage booleans — because /api/files/tree
+   * returned it all in one response. Emitting only ids and paths forced the
+   * consumer to re-fetch the same rows from a different endpoint, and that
+   * re-fetch is where the pipeline broke (see scan-files.vue).
+   */
+  'update:selectedItems': [items: SelectedFileItem[]]
   'scan': [paths: string[]]
   /** @deprecated coverage pills replaced the single-select filter; kept so existing importers keep compiling */
   'filter-change': [filter: FileFilter]
   'proceed': []
 }>()
+
+/**
+ * A selected picture, in the shape the generator pipeline consumes.
+ *
+ * `file_path` is the **frontend** path (`/Tom/Bre/Artwork/...`), not the internal
+ * `oc_filecache` path (`files/Bre/Artwork/...`). That distinction is the whole
+ * reason the old flow failed: `scan-directory` converts frontend → internal, so
+ * handing it an internal path made it strip a segment that was not there and
+ * match nothing.
+ */
+export interface SelectedFileItem {
+  file_id: string
+  file_name: string
+  file_path: string
+  file_size: number
+  mime_type: string
+  last_modified: string | null
+  is_directory: false
+  existing_tags: Array<{ id: number; name: string; color: string }>
+  is_tagged: boolean
+  tag_count: number
+  preview_url?: string
+}
 
 /**
  * @deprecated The single-select filter row was replaced by three coverage pills
@@ -421,10 +454,12 @@ function toggleItemSelection(item: TreeItem) {
   // Persist selection directly on user interaction (not via watch)
   persistSelectedFolders(selectedPaths)
   const selectedFileIds = getSelectedFileIds()
-  console.log('[FileBrowserTree] toggleItemSelection - emitted selectedFolders:', Array.from(selectedPaths), 'selectedFiles:', Array.from(selectedFilePaths), 'selectedFileIds:', Array.from(selectedFileIds))
+  const selectedItems = getSelectedFileItems()
+  console.log('[FileBrowserTree] toggleItemSelection - emitted selectedFolders:', Array.from(selectedPaths), 'selectedFiles:', Array.from(selectedFilePaths), 'selectedFileIds:', Array.from(selectedFileIds), 'selectedItems:', selectedItems.length)
   emit('update:selectedFolders', selectedPaths)
   emit('update:selectedFiles', selectedFilePaths)
   emit('update:selectedFileIds', selectedFileIds)
+  emit('update:selectedItems', selectedItems)
 }
 
 function setChildrenSelection(children: TreeItem[], selected: boolean) {
@@ -501,6 +536,72 @@ function getSelectedFileIds(): Set<number> {
   
   collectFileIds(rootFolders.value)
   return ids
+}
+
+/**
+ * `files/Bre/Artwork/x.jpg` → `/Tom/Bre/Artwork/x.jpg`.
+ *
+ * The leading `files` segment is Nextcloud's internal convention for a user home;
+ * the pipeline's scan endpoint expects the FRONTEND form and converts it back.
+ * A path that does not start with `files/` is returned unchanged rather than
+ * mangled, so an unexpected shape degrades instead of corrupting.
+ */
+function internalToFrontendPath(internalPath: string): string {
+  if (internalPath.startsWith('files/')) {
+    return `/${DEFAULT_USER_ID}/${internalPath.slice('files/'.length)}`
+  }
+  return internalPath
+}
+
+/**
+ * The selected pictures, in the shape the generator pipeline consumes.
+ *
+ * WHY THIS EXISTS
+ * ---------------
+ * The tree already holds every field the pipeline needs — /api/files/tree returns
+ * fileid, name, size, mtime, mime type and the three coverage booleans in ONE
+ * response. Emitting only ids and paths forced the consumer to re-derive the rest
+ * from a SECOND endpoint, and that re-derivation is where the pipeline broke:
+ * `scan-files.vue` re-scanned by parent folder, then kept only rows whose
+ * `file_path` was in the selected set — comparing an INTERNAL path
+ * (`files/Bre/Artwork/...`) against what `scan-directory` returns. Nothing ever
+ * matched, so every selection produced "No files found in the selected paths".
+ *
+ * `existing_tags` is intentionally empty. The tree knows WHETHER a file has tags
+ * (the coverage pill) but not WHICH ones, and fetching tag lists per file would
+ * reintroduce the per-row round-trips §8.3 of the findings document records. The
+ * generator page renders "Original Tags" only when the list is non-empty, so an
+ * empty array degrades to "not shown", never to a wrong answer.
+ */
+function getSelectedFileItems(): SelectedFileItem[] {
+  const items: SelectedFileItem[] = []
+
+  function collect(treeItems: TreeItem[]) {
+    for (const item of treeItems) {
+      if (item.selected && item.type === 'file') {
+        items.push({
+          file_id: String(item.fileid),
+          file_name: item.name,
+          // Frontend path, NOT the internal `files/...` path — see above.
+          file_path: internalToFrontendPath(item.path),
+          file_size: item.size,
+          mime_type: item.mimeType || '',
+          last_modified: item.mtime ? new Date(item.mtime).toISOString() : null,
+          is_directory: false,
+          existing_tags: [],
+          is_tagged: Boolean(item.coverage?.hasTags),
+          tag_count: 0,
+          preview_url: `/api/files/preview-proxy/${item.fileid}`,
+        })
+      }
+      if (item.children && item.type === 'directory') {
+        collect(item.children)
+      }
+    }
+  }
+
+  collect(rootFolders.value)
+  return items
 }
 
 // Persist selected folder paths to localStorage
@@ -660,6 +761,7 @@ function applyPersistedSelection(persistedPaths: string[]) {
   emit('update:selectedFolders', restoredPaths)
   emit('update:selectedFiles', restoredFilePaths)
   emit('update:selectedFileIds', restoredFileIds)
+  emit('update:selectedItems', getSelectedFileItems())
 }
 
 
@@ -680,6 +782,7 @@ function selectAll() {
   emit('update:selectedFolders', selectedPaths)
   emit('update:selectedFiles', selectedFilePaths)
   emit('update:selectedFileIds', selectedFileIds)
+  emit('update:selectedItems', getSelectedFileItems())
 }
 
 function isAllSelected(): boolean {

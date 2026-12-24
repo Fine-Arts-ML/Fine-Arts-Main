@@ -1,7 +1,14 @@
 // Delete gallery (cascades to images and access)
+//
+// ADMIN AND USER, deliberately. Every other gallery operation is shared between
+// the two roles — see server/utils/galleryOperator.ts — and a workspace where a
+// colleague can add to a gallery but you alone can remove one is not a shared
+// workspace. Deletion is irreversible, which is why the UI confirms it by name
+// through ConfirmDialog rather than relying on this guard alone.
 import { db } from '~/lib/db'
 import { galleries } from '~/lib/gallery-schema'
 import { eq } from 'drizzle-orm'
+import { requireGalleryOperator } from '~/server/utils/galleryOperator'
 
 export default defineEventHandler(async (event) => {
   try {
@@ -11,10 +18,7 @@ export default defineEventHandler(async (event) => {
       throw createError({ statusCode: 401, statusMessage: 'Unauthorized' })
     }
 
-    // Only admins can delete galleries
-    if (user.role !== 'admin') {
-      throw createError({ statusCode: 403, statusMessage: 'Only admins can delete galleries' })
-    }
+    requireGalleryOperator(user as any)
 
     const id = getRouterParam(event, 'id')
     if (!id) {

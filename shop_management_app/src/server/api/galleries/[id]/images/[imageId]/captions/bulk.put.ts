@@ -18,6 +18,7 @@
 import { db } from '~/lib/db'
 import { galleryImageCaptions, captions, galleryImages, galleries } from '~/lib/gallery-schema'
 import { eq, and, inArray } from 'drizzle-orm'
+import { requireGalleryOperator } from '~/server/utils/galleryOperator'
 
 interface CaptionAssignment {
   captionId: number
@@ -72,10 +73,8 @@ export default defineEventHandler(async (event) => {
       throw createError({ statusCode: 404, statusMessage: 'Gallery not found' })
     }
 
-    // Check if user owns the gallery or is admin
-    if (user.role !== 'admin' && galleryResult[0].createdById !== user.id) {
-      throw createError({ statusCode: 403, statusMessage: 'You do not have permission to modify this gallery' })
-    }
+    // Admin and user share the workspace: either may edit captions on any gallery.
+    requireGalleryOperator(user as any)
 
     // Verify the image belongs to this gallery
     const imageCheck = await db.select()

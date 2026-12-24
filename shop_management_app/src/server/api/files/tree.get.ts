@@ -75,49 +75,15 @@ export interface TreeFileRow {
 }
 
 export default defineEventHandler(async (event) => {
-  // Guard FIRST, before any work is done. A handler that never reads
-  // event.context.user is reachable by any authenticated guest.
   requireOperator(event.context.user as Viewer | null | undefined)
 
-  // Wrapped so a failure reports WHAT failed. An unguarded throw becomes a bare
-  // 500 with no message, and the client can only show "Server Error" — which is
-  // how this endpoint's first failure had to be chased down by hand.
   try {
-    // Fail closed: no configured folders means nothing to show.
     const scopeClause = await buildFileBrowserScopeClause()
     if (!scopeClause) {
       console.warn('[TREE] No folders configured in App Settings -> Browse; returning 0 rows')
       return { files: [], total: 0 }
     }
 
-    // NOTE: oc_filecache IS aliased as `fc` here, and the alias is REQUIRED.
-    //
-    // buildFileBrowserScopeClause() emits UNQUALIFIED sql.identifier() fragments
-    // ("path", "storage", "mimetype", "name"). Postgres resolves those against
-    // whichever table in the FROM has the column — so the moment a second table
-    // carrying a `mimetype` column joins in (oc_mimetypes, for the mime type), an
-    // unaliased FROM makes the reference ambiguous:
-    //     column reference "mimetype" is ambiguous
-    //
-    // This is the OPPOSITE rule to files-with-tags.get.ts, which builds its
-    // clause from drizzle column objects (always fully qualified) and therefore
-    // must NOT alias. Do not copy that comment across — the two clauses have
-    // different requirements. browse-all.get.ts follows this file's rule.
-    /**
-     * The mime type is resolved to its STRING via a subquery rather than by
-     * selecting fc.mimetype directly: that column holds the numeric
-     * oc_mimetypes.id (e.g. 4), not 'image/jpeg'. The subquery is the same one
-     * the scope clause already runs, and it keeps the FROM join-free so the
-     * unqualified identifiers inside the scope clause stay unambiguous.
-     *
-     * ⚠️ This note is a JSDoc comment ABOVE the template literal, not a SQL
-     *    `--` comment inside it. A `${...}` written inside an sql`` template is
-     *    a real substitution: putting one in a `--` comment injects the fragment
-     *    into the comment, which runs to the end of the line and leaves the rest
-     *    of the statement unterminated — Postgres then reports
-     *    `syntax error at or near ")"`. Keep prose about placeholders out of the
-     *    literal itself.
-     */
     const result = await db.execute(sql`
       SELECT
         fc.fileid,

@@ -1,26 +1,68 @@
 <script setup lang="ts">
-import { computed, ref, watch, reactive, onMounted } from 'vue'
+import { computed, ref, watch, reactive, onMounted, onBeforeUnmount } from 'vue'
 import { useAuth } from '~/composables/useAuth'
-import { useTagPipeline } from '~/composables/useTagPipeline'
+import { useTagPipeline, type FileInfo as PipelineFileInfo } from '~/composables/useTagPipeline'
 import { useGeneratorOptions, type PipelineKind } from '~/composables/useGeneratorOptions'
+import { useGeneratorJob } from '~/composables/useGeneratorJob'
 import { useImagePreview } from '~/composables/useImagePreview'
 import ImagePreviewModal from '~/components/ImagePreviewModal.vue'
 import PipelineOptionsCard from '~/components/tags-and-tagging/PipelineOptionsCard.vue'
-import { ChevronDown, ChevronUp, Sparkles, Loader2, ArrowLeft, ArrowRight, Settings2, X, XCircle, Play, Tag, AlignLeft, Quote } from 'lucide-vue-next'
+import { ChevronDown, ChevronUp, Sparkles, Loader2, ArrowLeft, ArrowRight, Settings2, X, XCircle, Play, Tag, AlignLeft, Quote, Upload, ServerCrash } from 'lucide-vue-next'
 
-const { isAdmin } = useAuth()
+const { isAdmin, user: authUser } = useAuth()
+
+/** Stable per-user key, used to namespace the remembered job id. */
+const userKey = computed(() => (authUser.value ? String(authUser.value.id) : ''))
+// NOTE: the `generated*` Maps and their setters are deliberately NOT destructured
+// any more. Generated output now lives in the SERVER-SIDE job (see
+// `useGeneratorJob` below), so writing to browser-side Maps would create two
+// sources of truth that drift — the exact pattern this document keeps recording.
 const {
   selectedFileIds,
   selectedFiles,
-  generatedTags,
-  generatedDescriptions,
-  generatedCaptions,
-  setGeneratedTags,
-  setGeneratedDescription,
-  setGeneratedCaption,
+  /**
+   * Used by `restoreActiveJob()` to write a restored job's selection back into the
+   * pipeline, so the Generator, Review and Manager pages all see the same list
+   * after a refresh or a re-login.
+   */
+  setSelectedFiles,
   removeFileId,
   clearSelection,
 } = useTagPipeline()
+
+// Server-side generation. The run now lives in the Nitro process and each
+// completed file is written to the job file on the volume, so navigating away,
+// logging out or closing the tab no longer destroys the work.
+//
+// This page is a VIEWER of that job, not its driver. See
+// src/composables/useGeneratorJob.ts.
+const {
+  job: activeJob,
+  results: jobResults,
+  running: jobRunning,
+  durable: jobDurable,
+  error: jobError,
+  loading: jobLoading,
+  total: jobTotal,
+  processed: jobProcessed,
+  succeeded: jobSucceeded,
+  failed: jobFailed,
+  isLive,
+  resultFor,
+  attach,
+  start,
+  /** Open the live progress stream. Needed explicitly after `start()`. */
+  subscribe,
+  unsubscribe: unsubscribeJob,
+  stop: stopJob,
+  stage: stageJob,
+  /**
+   * Delete the job AND its results — on the volume, not just in the page.
+   * Used by "Clear All"; see `clearAllFiles()`.
+   */
+  destroy: destroyJob,
+  listRecent,
+} = useGeneratorJob()
 
 definePageMeta({
   middleware: 'tags-pipeline',
@@ -30,15 +72,18 @@ useHead({
   title: 'Tags & Descriptions - Tags & Tagging',
 })
 
-interface FileInfo {
-  file_id: string
-  file_name: string
-  file_path: string
-  mime_type: string
-  is_tagged: boolean
-  existing_tags: Array<{ id: number; name: string; color: string }>
-  preview_url?: string
-}
+/**
+ * A picture on this page.
+ *
+ * RE-EXPORTED FROM `useTagPipeline` rather than redeclared. The page used to keep
+ * its own copy of this interface, and the two had already drifted — the page's
+ * version was missing `file_size` and `last_modified`, which is exactly what a
+ * restored job needs in order to rebuild its rows. One definition, one shape.
+ *
+ * The composable's `FileInfo` now carries those two fields (see below), so the
+ * page can hand a rebuilt list straight back to `setSelectedFiles()`.
+ */
+type FileInfo = PipelineFileInfo
 
 // Generation modes. 'both' keeps its historical meaning (tags + descriptions);
 // 'all' means tags + descriptions + captions.
@@ -61,7 +106,6 @@ const {
   updateOption,
   resetPipeline,
   isCustomized,
-  buildRequestBody,
 } = useGeneratorOptions()
 
 const PIPELINE_ICONS: Record<PipelineKind, any> = {
@@ -153,22 +197,42 @@ function isAnyPillGenerating(fileId: string): boolean {
   return !!generatingPill.value[fileId]
 }
 
-// Helper to check if a file has tags
+/**
+ * The three "does this file have X" predicates now read the SERVER-SIDE job.
+ *
+ * They used to read the `useTagPipeline()` Maps, which live in browser memory.
+ * That is why a refresh lost everything: the answers only existed in the tab
+ * that asked for them. `jobResults` is keyed by file id and refilled by
+ * `attach()` / the SSE stream, so it survives a reload and a logout.
+ */
 function fileHasTags(fileId: string | number): boolean {
-  const id = Number(fileId)
-  return (generatedTags.value?.get(id)?.length ?? 0) > 0
+  return (resultFor(fileId)?.tags?.length ?? 0) > 0
 }
 
-// Helper to check if a file has description
 function fileHasDesc(fileId: string | number): boolean {
-  const id = Number(fileId)
-  return !!generatedDescriptions.value?.get(id)
+  return !!resultFor(fileId)?.description
 }
 
-// Helper to check if a file has a generated caption
 function fileHasCaption(fileId: string | number): boolean {
-  const id = Number(fileId)
-  return !!generatedCaptions.value?.get(id)
+  return !!resultFor(fileId)?.caption
+}
+
+/** Tags for one file, shaped the way the card template expects them. */
+function tagsForFile(fileId: string | number): Array<{ id: number; name: string; num_files: number }> {
+  const tags = resultFor(fileId)?.tags
+  if (!tags?.length) return []
+  const base = Number(fileId)
+  return tags.map((name, index) => ({ id: base + index, name, num_files: 0 }))
+}
+
+/** Description for one file, as the card template renders it. */
+function descriptionForFile(fileId: string | number): string {
+  return resultFor(fileId)?.description ?? ''
+}
+
+/** Caption for one file, as the card template renders it. */
+function captionForFile(fileId: string | number): string {
+  return resultFor(fileId)?.caption ?? ''
 }
 
 // Get 64x64 preview URL for a file
@@ -193,17 +257,9 @@ function isImage(mimeType: string): boolean {
 // Remove a file from the selection list
 function removeFileFromSelection(fileId: string): void {
   removeFileId(fileId)
-  // Also clean up generated data for this file
-  const numId = Number(fileId)
-  if (generatedTags.value?.has(numId)) {
-    generatedTags.value.delete(numId)
-  }
-  if (generatedDescriptions.value?.has(numId)) {
-    generatedDescriptions.value.delete(numId)
-  }
-  if (generatedCaptions.value?.has(numId)) {
-    generatedCaptions.value.delete(numId)
-  }
+  // Remove the file from the VIEW only. The server-side job keeps its result:
+  // deleting it here would discard output that has already been paid for, and
+  // the operator may still want to stage it.
   // Clean up staging state
   stagedTags.value.delete(fileId)
   stagedDescriptions.value.delete(fileId)
@@ -217,12 +273,27 @@ function removeFileFromSelection(fileId: string): void {
   delete splitButtons.value[fileId]
 }
 
-// Clear all files from selection
-function clearAllFiles(): void {
+/**
+ * Clear the selection AND the generated output.
+ *
+ * WHY THIS IS ASYNC NOW
+ * --------------------
+ * It used to be a synchronous wipe of the browser-side Maps, and that was
+ * sufficient while the results lived nowhere else. They now live in a job file on
+ * the volume, so clearing the page left the FILE behind — and a refresh restored
+ * every caption, description and tag the operator had just cleared.
+ *
+ * `destroyJob()` deletes the job record, which is what actually removes the
+ * generated output. The local clears still happen first and unconditionally, so
+ * the UI empties immediately even if the delete fails; a failure is then reported
+ * through `jobError` rather than swallowed.
+ *
+ * A RUNNING job is refused by the server (409) rather than deleted from under the
+ * worker — which would orphan it and lose the run with no explanation. The
+ * operator must stop it first, and the error says exactly that.
+ */
+async function clearAllFiles(): Promise<void> {
   clearSelection()
-  generatedTags.value = new Map()
-  generatedDescriptions.value = new Map()
-  generatedCaptions.value = new Map()
   stagedTags.value.clear()
   stagedDescriptions.value.clear()
   stagedCaptions.value.clear()
@@ -230,10 +301,25 @@ function clearAllFiles(): void {
   Object.keys(generatingFiles).forEach(key => delete generatingFiles[key])
   Object.keys(generatingPill.value).forEach(key => generatingPill.value[key] = null)
   Object.keys(splitButtons.value).forEach(key => delete splitButtons.value[key])
+
+  // Forget the pointer FIRST: if the delete is refused because the job is running,
+  // the page must not come back to it on the next mount and look "uncleared".
+  rememberJobId(null)
+  generationProgress.value = null
+
+  await destroyJob()
 }
 
-// Check if a generated tag is a duplicate of an existing tag (case-insensitive string comparison)
-function isDuplicateTag(generatedTag: string, existingTags: Array<{ id: number; name: string; color: string }>): boolean {
+/**
+ * Check if a generated tag is a duplicate of an existing tag (case-insensitive).
+ *
+ * `color` is NOT part of the comparison and is deliberately absent from the
+ * parameter: `useTagPipeline.FileInfo.existing_tags` carries `{ id, name }` only,
+ * and requiring `color` here made the two shapes incompatible — which is what the
+ * template's `isDuplicateTag(tag.name, file.existing_tags)` calls tripped over.
+ * A duplicate is a duplicate of the NAME; nothing else is consulted.
+ */
+function isDuplicateTag(generatedTag: string, existingTags: Array<{ id: number; name: string }>): boolean {
   const lowerGenerated = generatedTag.toLowerCase().trim()
   return existingTags.some(existing => existing.name.toLowerCase().trim() === lowerGenerated)
 }
@@ -251,68 +337,32 @@ function isCaptionStaged(fileId: string): boolean {
   return stagedCaptions.value.has(fileId)
 }
 
-// Build tags object for API: { "fileId": ["tag1", "tag2"] }
-function buildTagsObject(): Record<string, string[]> {
-  const tagsObj: Record<string, string[]> = {}
-  for (const file of selectedFilesList.value) {
-    const fileId = file.file_id
-    const fileIdNum = Number(fileId)
-    const tags = generatedTags.value?.get(fileIdNum)
-    if (tags && tags.length > 0) {
-      tagsObj[fileId] = tags.map((t: any) => t.name)
-    }
-  }
-  return tagsObj
-}
-
-// Build descriptions object for API: { "fileId": "description text" }
-function buildDescriptionsObject(): Record<string, string> {
-  const descObj: Record<string, string> = {}
-  for (const file of selectedFilesList.value) {
-    const fileId = file.file_id
-    const fileIdNum = Number(fileId)
-    const desc = generatedDescriptions.value?.get(fileIdNum)
-    if (desc) {
-      descObj[fileId] = desc
-    }
-  }
-  return descObj
-}
-
-// Build captions object for API: { "fileId": "caption text" }
-function buildCaptionsObject(): Record<string, string> {
-  const capObj: Record<string, string> = {}
-  for (const file of selectedFilesList.value) {
-    const fileId = file.file_id
-    const fileIdNum = Number(fileId)
-    const cap = generatedCaptions.value?.get(fileIdNum)
-    if (cap) {
-      capObj[fileId] = cap
-    }
-  }
-  return capObj
-}
-
-async function stageTagsToDb(
-  tagsObj: Record<string, string[]>,
-  descObj: Record<string, string>,
-  capObj: Record<string, string> = {}
-): Promise<boolean> {
-  try {
-    await $fetch('/api/settings/rag-index/staging/push', {
-      method: 'POST',
-      body: { tags: tagsObj, descriptions: descObj, captions: capObj },
-    })
-    return true
-  } catch (error: any) {
-    console.error('[STAGE] Failed to stage data:', error)
-    return false
-  }
-}
-
-// Stage the current selection in one call (the endpoint upserts all three types)
+/**
+ * Staging now goes through the JOB, not through a hand-built payload.
+ *
+ * The old path assembled `{ tags, descriptions, captions }` objects here from
+ * the browser's Maps and POSTed them to `staging/push`. That only worked while
+ * the Maps were populated in this tab — which is the same reason a refresh lost
+ * the run.
+ *
+ * `POST /api/settings/rag-index/generator-jobs/:id/push` reads the results from
+ * the job file on the server and writes them into the SAME staging tables, so
+ * the destination is unchanged and the operator still decides when it happens.
+ */
 async function stageCurrentSelection(): Promise<boolean> {
-  return stageTagsToDb(buildTagsObject(), buildDescriptionsObject(), buildCaptionsObject())
+  if (!activeJob.value) return false
+  const result = await stageJob()
+  if (!result) return false
+
+  // Mirror the server's view into the local staging sets, so the badges stay
+  // accurate without a second round trip per file.
+  for (const file of selectedFilesList.value) {
+    const fileId = file.file_id
+    if (fileHasTags(fileId)) stagedTags.value.add(fileId)
+    if (fileHasDesc(fileId)) stagedDescriptions.value.add(fileId)
+    if (fileHasCaption(fileId)) stagedCaptions.value.add(fileId)
+  }
+  return true
 }
 
 async function stageTags(fileId: string): Promise<void> {
@@ -452,20 +502,174 @@ async function loadDefaultPrompts(): Promise<void> {
   }
 }
 
-// Single mount hook: pipeline profiles (bounds/defaults) + built-in prompts
+/**
+ * The job id this page is showing, remembered across a reload.
+ *
+ * Stored in `sessionStorage` (per tab) rather than in a ref, because the whole
+ * point is that the run outlives the page: without this, a refresh would lose
+ * the POINTER to a job whose results are safely on the server.
+ *
+ * Keyed by USER, not just by tab. `sessionStorage` survives a logout in the same
+ * tab, so without the user id a second operator logging into the same tab would
+ * be shown the first operator's job — and the server would 404 it, because jobs
+ * are owned per user.
+ */
+function activeJobKey(): string {
+  return `generator.activeJobId.${userKey.value || 'anonymous'}`
+}
+
+function rememberedJobId(): string | null {
+  if (typeof window === 'undefined') return null
+  try {
+    return window.sessionStorage.getItem(activeJobKey())
+  } catch {
+    return null
+  }
+}
+
+function rememberJobId(jobId: string | null): void {
+  if (typeof window === 'undefined') return
+  try {
+    if (jobId) window.sessionStorage.setItem(activeJobKey(), jobId)
+    else window.sessionStorage.removeItem(activeJobKey())
+  } catch {
+    // Private browsing / storage disabled. The run still happens; the page just
+    // cannot re-find it after a reload.
+  }
+}
+
+/**
+ * Restore the job this tab was showing, if any.
+ *
+ * Called on mount. This is what makes "I logged out and came back" work: the
+ * results are read back from the job file, not from browser memory.
+ *
+ * The job's stored SELECTION is written back into `useTagPipeline`, because that
+ * composable is the pipeline's single source of truth and every other page reads
+ * it. Without this the results would come back with no rows to render against —
+ * the "generator page returns empty" symptom.
+ */
+async function restoreActiveJob(): Promise<void> {
+  const jobId = rememberedJobId()
+  if (!jobId) return
+
+  const restored = await attach(jobId)
+  if (!restored) {
+    // Gone or never existed. Forget it so the page does not keep pointing at
+    // something the server has no record of.
+    rememberJobId(null)
+    return
+  }
+
+  // Rebuild the selection from the job. `selectedFilesList` already falls back to
+  // the job when the in-memory selection is empty, so this is what makes the
+  // Scan Files → Generator hand-off survive a reload; writing it back also means
+  // the Review and Manager pages see the same list.
+  const restoredFiles = jobFiles.value
+  if (restoredFiles.length > 0 && (!selectedFiles.value || selectedFiles.value.length === 0)) {
+    setSelectedFiles(restoredFiles)
+  }
+}
+
+// Single mount hook: pipeline profiles (bounds/defaults) + prompts + any running job
 onMounted(async () => {
-  await loadProfiles()
-  await loadDefaultPrompts()
+  await Promise.all([loadProfiles(), loadDefaultPrompts()])
+  await restoreActiveJob()
 })
 
-// Computed
-const selectedFilesList = computed(() => {
-  console.log('tags.vue: selectedFiles from composable:', selectedFiles.value)
-  if (selectedFiles.value && selectedFiles.value.length > 0) {
-    return selectedFiles.value as FileInfo[]
-  }
-  return [] as FileInfo[]
+// Close the stream when leaving the page. The RUN is unaffected — this only
+// stops this tab from listening. That distinction is the entire feature.
+onBeforeUnmount(() => {
+  unsubscribeJob()
 })
+
+/**
+ * The files this page is working on.
+ *
+ * TWO SOURCES, IN THIS ORDER:
+ *
+ *   1. `useTagPipeline().selectedFiles` — the live selection, carried in from the
+ *      Scan Files page. This is the normal case.
+ *   2. The RESTORED JOB's own file list — used when the in-memory selection is
+ *      gone, which is every refresh and every re-login.
+ *
+ * WHY THE SECOND SOURCE IS NEEDED
+ * ------------------------------
+ * `selectedFiles` lives in Nuxt `useState`, i.e. browser memory. A refresh empties
+ * it, and the page rendered NOTHING even though the job and its results were
+ * safely on the server. The user's report — "the generator page returns empty" —
+ * was exactly this: the results came back, but there were no rows to attach them
+ * to.
+ *
+ * The job now stores the selection's metadata (`JobFileMeta`), so the rows can be
+ * rebuilt from the job alone. `setSelectedFiles()` writes the rebuilt list back
+ * into the composable, so the rest of the pipeline keeps working unchanged.
+ */
+const selectedFilesList = computed<FileInfo[]>(() => {
+  const fromPipeline = selectedFiles.value
+  if (fromPipeline && fromPipeline.length > 0) {
+    return fromPipeline as FileInfo[]
+  }
+
+  // Fall back to the restored job. `jobFiles` is populated by `restoreActiveJob()`
+  // from the job's stored selection, or from the results themselves when a job was
+  // created before the selection was stored.
+  return jobFiles.value
+})
+
+/**
+ * The job's file list, in the shape the page renders.
+ *
+ * Prefers the stored selection (`job.files`), because that is the operator's
+ * selection verbatim. Falls back to the results, which carry their own metadata
+ * for jobs created before the selection was stored — a file that FAILED may still
+ * have a result row worth showing, with its error.
+ */
+const jobFiles = computed<FileInfo[]>(() => {
+  const stored = activeJob.value?.files
+  if (stored && stored.length > 0) {
+    return stored.map(toFileInfo)
+  }
+
+  const fromResults = Object.values(jobResults.value)
+  return fromResults.map((result) =>
+    toFileInfo({
+      fileId: result.fileId,
+      fileName: result.fileName,
+      filePath: result.filePath,
+      fileSize: result.fileSize,
+      mimeType: result.mimeType,
+      lastModified: result.lastModified,
+    })
+  )
+})
+
+/** `JobFileMeta` → the page's `FileInfo`. Absent fields degrade, never throw. */
+function toFileInfo(meta: {
+  fileId: string
+  fileName?: string
+  filePath?: string
+  fileSize?: number
+  mimeType?: string
+  lastModified?: string | null
+}): FileInfo {
+  return {
+    file_id: meta.fileId,
+    file_name: meta.fileName || meta.fileId,
+    file_path: meta.filePath || '',
+    file_size: meta.fileSize ?? 0,
+    mime_type: meta.mimeType || '',
+    last_modified: meta.lastModified ?? null,
+    // A restored row is a picture, never a directory, and the tag list is not
+    // stored on the job (see `SelectedFileItem` in FileBrowserTree) — the
+    // generator page renders "Original Tags" only when it is non-empty, so this
+    // degrades to "not shown" rather than to a wrong answer.
+    is_directory: false,
+    is_tagged: false,
+    tag_count: 0,
+    existing_tags: [],
+  }
+}
 
 const hasSelectedFiles = computed(() => selectedFileIds.value.length > 0)
 
@@ -476,14 +680,12 @@ const activeFile = computed(() => {
 
 const activeFileTags = computed(() => {
   if (!activeFile.value) return []
-  const fileId = Number(activeFile.value.file_id)
-  return generatedTags.value?.get(fileId) || []
+  return tagsForFile(activeFile.value.file_id)
 })
 
 const activeFileDescription = computed(() => {
   if (!activeFile.value) return ''
-  const fileId = Number(activeFile.value.file_id)
-  return generatedDescriptions.value?.get(fileId) || ''
+  return descriptionForFile(activeFile.value.file_id)
 })
 
 const activeFileExistingTags = computed(() => {
@@ -495,16 +697,19 @@ const totalFiles = computed(() => selectedFilesList.value.length)
 
 const hasGeneratedForActiveFile = computed(() => {
   if (!activeFile.value) return false
-  const fileId = Number(activeFile.value.file_id)
-  const hasTags = (generatedTags.value?.get(fileId)?.length ?? 0) > 0
-  const hasDesc = generatedDescriptions.value?.get(fileId)
-  const hasCap = generatedCaptions.value?.get(fileId)
-  return hasTags || hasDesc || hasCap
+  return hasGeneratedForFile(activeFile.value.file_id)
 })
 
+/**
+ * Progress comes from the SERVER's job now, not from a client-side counter.
+ *
+ * `jobProcessed` counts files whose results have arrived, so the bar reflects
+ * what actually completed — including work done while this tab was closed.
+ */
 const progressPercentage = computed(() => {
-  if (!generationProgress.value) return 0
-  return Math.round((generationProgress.value.current / generationProgress.value.total) * 100)
+  const total = jobTotal.value || activeJob.value?.fileIds.length || 0
+  if (!total) return 0
+  return Math.min(100, Math.round((jobProcessed.value / total) * 100))
 })
 
 /**
@@ -513,11 +718,7 @@ const progressPercentage = computed(() => {
  * who generated only captions (or only descriptions) saw the button greyed out
  * despite having staged, reviewable output.
  */
-const hasNothingGenerated = computed(() =>
-  (generatedTags.value?.size ?? 0) === 0 &&
-  (generatedDescriptions.value?.size ?? 0) === 0 &&
-  (generatedCaptions.value?.size ?? 0) === 0
-)
+const hasNothingGenerated = computed(() => jobProcessed.value === 0)
 
 // Lazy loading: Get the subset of files to render based on visibleCount
 const visibleFiles = computed(() => {
@@ -531,11 +732,9 @@ const hasMoreFiles = computed(() => {
 
 // Check if a specific file has generated tags, description or caption
 function hasGeneratedForFile(fileId: string | number): boolean {
-  const id = Number(fileId)
-  const hasTags = (generatedTags.value?.get(id)?.length ?? 0) > 0
-  const hasDesc = generatedDescriptions.value?.get(id)
-  const hasCap = generatedCaptions.value?.get(id)
-  return hasTags || hasDesc || hasCap
+  const result = resultFor(fileId)
+  if (!result) return false
+  return Boolean(result.tags?.length || result.description || result.caption)
 }
 
 // True only when ALL THREE (tags, description, caption) have been generated.
@@ -545,173 +744,179 @@ function hasGeneratedAll(fileId: string | number): boolean {
   return fileHasTags(fileId) && fileHasDesc(fileId) && fileHasCaption(fileId)
 }
 
-// Methods
-async function generateTagsForFile(fileId: string) {
-  generatingPill.value[fileId] = 'tags'
-  try {
-    const result = await $fetch('/api/settings/rag-index/generate-tags-direct', {
-      method: 'POST',
-      body: buildRequestBody('tags', [fileId])
-    })
-    
-    if (result?.results) {
-      for (const [fid, data] of Object.entries(result.results)) {
-        const tagData = data as { tags: string[]; success: boolean }
-        if (tagData.success && tagData.tags) {
-          const tagInfoArray = tagData.tags.map((tagName: string, index: number) => ({
-            id: Number(fid) + index,
-            name: tagName,
-            num_files: 0,
-          }))
-          setGeneratedTags(Number(fid), tagInfoArray)
-        }
-      }
-    }
-  } catch (error: any) {
-    console.error('Failed to generate tags:', error)
-    throw error
-  } finally {
-    generatingPill.value[fileId] = null
-    splitButtons.value[fileId] = false
-  }
+/**
+ * Generation entry points.
+ *
+ * EVERY one of these now starts a SERVER-SIDE job and returns immediately. The
+ * old implementations awaited one request per file from inside a browser loop,
+ * so a refresh, a logout or a closed tab discarded the run and everything it
+ * had produced. See `useGeneratorJob`.
+ *
+ * A single-file run still goes through the same endpoint (with one id), rather
+ * than through `generate-tags-direct` &c: one code path means one place for the
+ * abort, the persistence and the error handling to live.
+ */
+const modeToPipelines: Record<GenerationMode, 'tags' | 'descriptions' | 'captions' | 'both' | 'all'> = {
+  tags: 'tags',
+  descriptions: 'descriptions',
+  captions: 'captions',
+  both: 'both',
+  all: 'all',
 }
 
-async function generateDescriptionForFile(fileId: string) {
-  generatingPill.value[fileId] = 'description'
-  try {
-    const result = await $fetch('/api/settings/rag-index/generate-descriptions', {
-      method: 'POST',
-      body: buildRequestBody('descriptions', [fileId])
-    })
-    
-    if (result?.results) {
-      for (const [fid, data] of Object.entries(result.results)) {
-        const descData = data as { description: string; success: boolean }
-        if (descData.success && descData.description) {
-          setGeneratedDescription(Number(fid), descData.description)
-        }
-      }
-    }
-  } catch (error: any) {
-    console.error('Failed to generate description:', error)
-    throw error
-  } finally {
-    generatingPill.value[fileId] = null
-    splitButtons.value[fileId] = false
-  }
-}
-
-async function generateCaptionForFile(fileId: string) {
-  generatingPill.value[fileId] = 'caption'
-  try {
-    const result = await $fetch('/api/settings/rag-index/generate-captions', {
-      method: 'POST',
-      body: buildRequestBody('captions', [fileId])
-    })
-
-    if (result?.results) {
-      for (const [fid, data] of Object.entries(result.results)) {
-        const capData = data as { caption: string; success: boolean }
-        if (capData.success && capData.caption) {
-          setGeneratedCaption(Number(fid), capData.caption)
-        }
-      }
-    }
-  } catch (error: any) {
-    console.error('Failed to generate caption:', error)
-    throw error
-  } finally {
-    generatingPill.value[fileId] = null
-    splitButtons.value[fileId] = false
-  }
-}
-
-async function generateForFile(fileId: string) {
-  if (generatingFiles[fileId]) return
-
-  generatingFiles[fileId] = true
-
-  try {
-    await generateTagsForFile(fileId)
-    await generateDescriptionForFile(fileId)
-    await generateCaptionForFile(fileId)
-  } catch (error: any) {
-    console.error(`Failed to process file ${fileId}:`, error)
-  } finally {
-    generatingFiles[fileId] = false
+/** Per-pipeline options for the ACTIVE tab only — the job runs one pipeline set. */
+function jobOptions(): Record<string, unknown> {
+  const opts = activeOptions.value
+  return {
+    max_tags: opts.quantity,
+    max_sentences: opts.quantity,
+    max_chars: opts.quantity,
+    temperature: opts.temperature,
+    max_tokens: opts.maxTokens,
+    thinking_enabled: opts.thinkingEnabled,
+    custom_prompt: opts.customPrompt || undefined,
   }
 }
 
 async function generateForActiveFile(mode: GenerationMode) {
   if (!activeFile.value || isGenerating.value) return
-
-  isGenerating.value = true
-  generationProgress.value = { current: 1, total: 1 }
-
-  try {
-    if (mode === 'tags' || mode === 'both' || mode === 'all') {
-      await generateTagsForFile(activeFile.value.file_id)
-    }
-    if (mode === 'descriptions' || mode === 'both' || mode === 'all') {
-      await generateDescriptionForFile(activeFile.value.file_id)
-    }
-    if (mode === 'captions' || mode === 'all') {
-      await generateCaptionForFile(activeFile.value.file_id)
-    }
-  } catch (error: any) {
-    console.error('Generation failed:', error)
-  } finally {
-    isGenerating.value = false
-    generationProgress.value = null
-  }
+  await startJobFor([activeFile.value], mode)
 }
 
 async function generateForAllFiles(mode: GenerationMode) {
   if (!hasSelectedFiles.value || isGenerating.value) return
-  
+  await startJobFor(selectedFilesList.value, mode)
+}
+
+/**
+ * Start one job for the given files. Shared by the single- and bulk buttons.
+ *
+ * The FULL file records are sent, not just their ids. The job stores the metadata
+ * alongside the ids, which is what lets this page rebuild its rows after a refresh
+ * or a re-login — the results then carry their own names, paths and thumbnails,
+ * and nothing has to be re-scanned. See `JobFileMeta` in `useGeneratorJob`.
+ */
+async function startJobFor(files: FileInfo[], mode: GenerationMode): Promise<void> {
   isGenerating.value = true
   isAborting.value = false
-  abortController.value = new AbortController()
-  generationProgress.value = { current: 0, total: selectedFilesList.value.length }
-  
-  const fileIds = selectedFilesList.value.map(f => f.file_id)
-  
-  try {
-    for (let i = 0; i < fileIds.length; i++) {
-      if (isAborting.value) {
-        console.log('Generation aborted by user')
-        break
-      }
-      
-      generationProgress.value = { current: i + 1, total: fileIds.length }
-      const fileId = fileIds[i]
-      
-      try {
-        if (mode === 'tags' || mode === 'both' || mode === 'all') {
-          await generateTagsForFile(fileId)
-        }
-        if (mode === 'descriptions' || mode === 'both' || mode === 'all') {
-          await generateDescriptionForFile(fileId)
-        }
-        if (mode === 'captions' || mode === 'all') {
-          await generateCaptionForFile(fileId)
-        }
-      } catch (error: any) {
-        console.error(`Failed to process file ${fileId}:`, error)
-      }
-    }
-  } finally {
-    isGenerating.value = false
+
+  const jobId = await start({
+    fileIds: files.map((f) => f.file_id),
+    files: files.map((f) => ({
+      file_id: f.file_id,
+      file_name: f.file_name,
+      file_path: f.file_path,
+      file_size: f.file_size,
+      mime_type: f.mime_type,
+      last_modified: f.last_modified ?? null,
+    })),
+    pipelines: modeToPipelines[mode],
+    options: jobOptions(),
+  })
+
+  if (jobId) {
+    // Remembered so a reload or a re-login can find the job again.
+    rememberJobId(jobId)
+    generationProgress.value = { current: 0, total: files.length }
+
+    // OPEN THE STREAM. `start()` only resolves when the job EXISTS, so without
+    // this the page would sit at 0/N until a manual refresh — the run was
+    // happening on the server and nothing was listening for it.
+    //
+    // `start()` already calls `attach()`, which subscribes when the server says a
+    // worker is alive; this is the belt-and-braces call for the case where the
+    // worker finished between the POST and the GET.
+    subscribe(jobId)
+  } else {
     generationProgress.value = null
-    abortController.value = null
+  }
+
+  // `start()` resolves when the job EXISTS, not when it finishes. The run
+  // continues on the server, so the page is free — which is the whole point.
+  isGenerating.value = false
+}
+
+/**
+ * Start a job for ONE file, one pipeline.
+ *
+ * The per-file pills used to POST to `generate-tags-direct` &c and await the
+ * answer inside the browser. They now start a single-file job on the same
+ * endpoint the bulk buttons use, so there is one code path for the run loop,
+ * the persistence and the stop.
+ *
+ * `generatingPill` remains purely a local "this click is in flight" flag — the
+ * server decides when the file is actually done.
+ */
+async function generateOneForFile(fileId: string, mode: 'tags' | 'descriptions' | 'captions') {
+  if (jobRunning.value) return
+
+  // The pill's own vocabulary is singular ('description' / 'caption'); the job's
+  // is plural. Mapped rather than widened, so the two stay independently
+  // correct instead of one being bent to fit the other.
+  const pillMode: 'tags' | 'description' | 'caption' =
+    mode === 'tags' ? 'tags' : mode === 'descriptions' ? 'description' : 'caption'
+
+  // Send the full record, not just the id — see `startJobFor`. A file that is not
+  // in the current selection (possible after a restore) still generates; the
+  // metadata is simply absent and the row falls back to the id.
+  const record = selectedFilesList.value.find((f) => f.file_id === fileId)
+
+  generatingPill.value[fileId] = pillMode
+  try {
+    const jobId = await start({
+      fileIds: [fileId],
+      files: record
+        ? [
+            {
+              file_id: record.file_id,
+              file_name: record.file_name,
+              file_path: record.file_path,
+              file_size: record.file_size,
+              mime_type: record.mime_type,
+              last_modified: record.last_modified ?? null,
+            },
+          ]
+        : undefined,
+      pipelines: mode,
+      options: jobOptions(),
+    })
+    if (jobId) {
+      rememberJobId(jobId)
+      await attach(jobId)
+      subscribe(jobId)
+    }
+  } catch (error: any) {
+    console.error(`Failed to start generation for ${fileId}:`, error)
+  } finally {
+    generatingPill.value[fileId] = null
+    splitButtons.value[fileId] = false
   }
 }
 
-function handleAbort() {
+function generateTagsForFile(fileId: string) {
+  return generateOneForFile(fileId, 'tags')
+}
+
+function generateDescriptionForFile(fileId: string) {
+  return generateOneForFile(fileId, 'descriptions')
+}
+
+function generateCaptionForFile(fileId: string) {
+  return generateOneForFile(fileId, 'captions')
+}
+
+/**
+ * Stop the running job.
+ *
+ * The old version called `abortController.abort()` on a controller whose signal
+ * was never passed to `$fetch`, so it had no effect on the request — the same
+ * defect recorded for `useLinkedFiles`. The stop is a server call now.
+ */
+async function handleAbort() {
   isAborting.value = true
-  if (abortController.value) {
-    abortController.value.abort()
-  }
+  await stopJob()
+  isGenerating.value = false
+  generationProgress.value = null
 }
 
 function formatDate(timestamp: number): string {
@@ -848,8 +1053,12 @@ watch(selectedFilesList, () => {
 
     <!-- Generation Mode Buttons & Progress Bar -->
     <div v-if="hasSelectedFiles" class="bg-white dark:bg-gray-800 border-b border-gray-200 dark:border-gray-700 overflow-hidden">
-      <!-- Mode Selection Buttons (shown when not generating) -->
-      <div v-if="!isGenerating" class="p-4">
+      <!-- Mode Selection Buttons.
+           Shown whenever a job is NOT running — including while one is, because
+           the run now outlives this page. The old condition hid the buttons for
+           the whole duration of a batch, which was the only feedback the
+           operator had that anything was happening. -->
+      <div v-if="!jobRunning" class="p-4">
         <!-- Generate button with hover-reveal menu -->
         <div class="relative group">
           <!-- Main button - fades out on hover, replaced by menu -->
@@ -873,14 +1082,6 @@ watch(selectedFilesList, () => {
             </button>
 
             <!-- Generate Tags Only -->
-            <!--
-              Colours identify the pipeline and must match everywhere else:
-              TAGS = blue, CAPTION = teal, DESCRIPTION = purple (see
-              lib/pipeline-colors.ts). Tags was purple and Desc was blue
-              here, which contradicted the Tags/Caption/Desc badges in
-              review-data.vue — the same pipeline was two colours depending
-              on the page.
-            -->
             <button
               @click="generateForAllFiles('tags')"
               :disabled="isGenerating || !hasSelectedFiles"
@@ -913,7 +1114,7 @@ watch(selectedFilesList, () => {
         </div>
       </div>
       
-      <!-- Progress Bar (shown when generating) -->
+      <!-- Progress Bar (shown while the server is running a job) -->
       <div v-else class="p-4">
         <div
           class="group relative h-10 rounded-lg overflow-hidden bg-gradient-to-r from-purple-500 to-blue-500 shadow-md cursor-pointer"
@@ -929,7 +1130,7 @@ watch(selectedFilesList, () => {
           
           <!-- Animated shimmer overlay - flows left to right -->
           <div
-            v-if="isGenerating"
+            v-if="jobRunning"
             class="absolute inset-0 shimmer-overlay"
           ></div>
           
@@ -948,11 +1149,97 @@ watch(selectedFilesList, () => {
           <Transition name="fade" mode="out-in">
             <div v-if="generationProgress && !isAborting" class="absolute inset-0 flex items-center justify-center group-hover:opacity-0 transition-opacity duration-200">
               <span class="text-xs font-medium text-white bg-black/30 px-2 py-0.5 rounded">
-                {{ generationProgress.current }} / {{ generationProgress.total }}
+                {{ jobProcessed }} / {{ jobTotal || generationProgress.total }}
               </span>
             </div>
           </Transition>
         </div>
+      </div>
+    </div>
+
+    <!-- ================= SERVER-SIDE RUN STATUS ================= -->
+    <!-- The run lives in the server process and its results on the mounted
+         volume, so this panel is the operator's window onto it. It stays
+         accurate across a reload, a logout and a closed tab. -->
+    <div
+      v-if="activeJob"
+      class="rounded-lg border overflow-hidden"
+      :class="jobRunning
+        ? 'bg-blue-50 dark:bg-blue-950/30 border-blue-200 dark:border-blue-900'
+        : (activeJob.status === 'interrupted' || activeJob.status === 'failed')
+          ? 'bg-red-50 dark:bg-red-950/30 border-red-200 dark:border-red-900'
+          : 'bg-green-50 dark:bg-green-950/30 border-green-200 dark:border-green-900'"
+    >
+      <div class="p-4 space-y-3">
+        <div class="flex items-center justify-between gap-3 flex-wrap">
+          <div class="flex items-center gap-2">
+            <Loader2 v-if="jobRunning" class="w-4 h-4 animate-spin text-blue-500" />
+            <ServerCrash v-else-if="activeJob.status === 'interrupted' || activeJob.status === 'failed'" class="w-4 h-4 text-red-500" />
+            <Upload v-else class="w-4 h-4 text-green-600" />
+            <span class="text-sm font-medium text-gray-900 dark:text-gray-100">
+              <template v-if="jobRunning">Generation running on the server</template>
+              <template v-else-if="activeJob.status === 'interrupted'">Run interrupted by a server restart</template>
+              <template v-else-if="activeJob.status === 'failed'">Run failed</template>
+              <template v-else-if="activeJob.status === 'stopped'">Run stopped</template>
+              <template v-else>Run complete</template>
+            </span>
+          </div>
+
+          <div class="flex items-center gap-2">
+            <span class="text-xs text-gray-600 dark:text-gray-400">
+              {{ jobProcessed }} / {{ jobTotal }} processed<template v-if="jobFailed"> · {{ jobFailed }} failed</template>
+            </span>
+            <button
+              v-if="jobRunning"
+              @click="handleAbort"
+              class="px-3 py-1 bg-red-500 text-white text-xs font-medium rounded-lg hover:bg-red-600 flex items-center gap-1.5"
+            >
+              <XCircle class="w-3 h-3" />
+              Stop
+            </button>
+          </div>
+        </div>
+
+        <!-- Failure / interruption detail, shown rather than hidden. A run that
+             stopped short must say so instead of looking finished. -->
+        <p v-if="activeJob.error" class="text-xs text-red-700 dark:text-red-300">
+          {{ activeJob.error }}
+        </p>
+
+        <!-- Staging is a deliberate act: results sit on the server until the
+             operator chooses to move them into the review tables. -->
+        <div class="flex items-center justify-between gap-3 flex-wrap">
+          <p class="text-xs text-gray-600 dark:text-gray-400">
+            <template v-if="jobRunning">
+              You can close this page or log out — the run continues. Results are saved as each file finishes.
+            </template>
+            <template v-else>
+              Results are kept on the server. Staging moves them into the review tables; nothing reaches
+              Nextcloud until you push from Review Data.
+            </template>
+          </p>
+
+          <button
+            v-if="!jobRunning && jobSucceeded > 0"
+            @click="stageCurrentSelection"
+            :disabled="isStaging"
+            class="px-3 py-1.5 bg-gradient-to-r from-amber-500 to-orange-500 text-white text-xs font-medium rounded-lg hover:from-amber-600 hover:to-orange-600 disabled:opacity-50 flex items-center gap-1.5"
+          >
+            <Loader2 v-if="isStaging" class="w-3 h-3 animate-spin" />
+            <Upload v-else class="w-3 h-3" />
+            Stage {{ jobSucceeded }} result{{ jobSucceeded === 1 ? '' : 's' }}
+          </button>
+        </div>
+
+        <!-- Durability warning. Only shown when the job directory is NOT on the
+             volume, i.e. when a restart really would lose the run. -->
+        <p v-if="!jobDurable" class="text-xs text-amber-700 dark:text-amber-300 flex items-start gap-1.5">
+          <XCircle class="w-3.5 h-3.5 flex-shrink-0 mt-0.5" />
+          Job files are not on a persistent volume in this deployment, so a server restart will lose any
+          run that has not finished. Mount a volume at /app/data/.
+        </p>
+
+        <p v-if="jobError" class="text-xs text-red-600 dark:text-red-400">{{ jobError }}</p>
       </div>
     </div>
       <!-- Section Header -->
@@ -1382,7 +1669,7 @@ watch(selectedFilesList, () => {
               <label class="block text-xs font-medium text-gray-600 dark:text-gray-400 mb-1.5">AI Generated Tags:</label>
               <div class="flex flex-wrap gap-1">
                 <span
-                  v-for="tag in (generatedTags?.get(Number(file.file_id)) || [])"
+                  v-for="tag in tagsForFile(file.file_id)"
                   :key="tag.id"
                   :class="file.existing_tags && isDuplicateTag(tag.name, file.existing_tags)
                     ? 'px-2 py-1 bg-amber-100 dark:bg-amber-900/50 text-amber-700 dark:text-amber-300 text-xs rounded-full border border-amber-300 dark:border-amber-700'
@@ -1391,7 +1678,7 @@ watch(selectedFilesList, () => {
                 >
                   {{ tag.name }}
                 </span>
-                <span v-if="(generatedTags?.get(Number(file.file_id)) || []).length === 0" class="text-xs text-gray-500 italic">
+                <span v-if="tagsForFile(file.file_id).length === 0" class="text-xs text-gray-500 italic">
                   No tags generated yet
                 </span>
               </div>
@@ -1400,8 +1687,8 @@ watch(selectedFilesList, () => {
             <!-- Generated Description -->
             <div>
               <label class="block text-xs font-medium text-gray-600 dark:text-gray-400 mb-1.5">Description:</label>
-              <div v-if="generatedDescriptions?.get(Number(file.file_id))" class="p-2 bg-gray-50 dark:bg-gray-700/50 rounded text-xs text-gray-700 dark:text-gray-300 leading-relaxed">
-                {{ generatedDescriptions.get(Number(file.file_id)) }}
+              <div v-if="descriptionForFile(file.file_id)" class="p-2 bg-gray-50 dark:bg-gray-700/50 rounded text-xs text-gray-700 dark:text-gray-300 leading-relaxed">
+                {{ descriptionForFile(file.file_id) }}
               </div>
               <p v-else class="text-xs text-gray-500 italic">No description generated yet</p>
             </div>
@@ -1409,8 +1696,8 @@ watch(selectedFilesList, () => {
             <!-- Generated Caption (internal default title) -->
             <div>
               <label class="block text-xs font-medium text-gray-600 dark:text-gray-400 mb-1.5">Caption:</label>
-              <div v-if="generatedCaptions?.get(Number(file.file_id))" class="p-2 bg-teal-50 dark:bg-teal-900/20 rounded text-xs text-gray-800 dark:text-gray-200 font-medium">
-                {{ generatedCaptions.get(Number(file.file_id)) }}
+              <div v-if="captionForFile(file.file_id)" class="p-2 bg-teal-50 dark:bg-teal-900/20 rounded text-xs text-gray-800 dark:text-gray-200 font-medium">
+                {{ captionForFile(file.file_id) }}
                 <span class="ml-1.5 px-1.5 py-0.5 bg-teal-100 dark:bg-teal-900/50 text-teal-700 dark:text-teal-300 rounded text-[10px] font-normal">AI</span>
               </div>
               <p v-else class="text-xs text-gray-500 italic">No caption generated yet</p>

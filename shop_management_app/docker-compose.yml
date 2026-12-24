@@ -23,6 +23,14 @@ services:
       # deployment, but it means changing the port in .env silently had no effect.
       # Pass it explicitly so .env is the single source of truth.
       - NC_PORT=${NC_PORT:-8080}
+      # Where generator job records are written (server/utils/generatorJobs.ts).
+      # Left unset in normal use: the util probes /app/data and falls back to a
+      # project-local .data directory when it is not writable. Set it explicitly
+      # only to put the job files somewhere other than the app-data volume.
+      # - GENERATOR_JOBS_DIR=/app/data/generator-jobs
+      # Upper bound on files per run. A run this large is almost certainly a
+      # mistaken selection, and it would outlive any request timeout.
+      # - GENERATOR_JOB_MAX_FILES=500
       - RAG_SERVICE_URL=http://rag-search:8079
       - HASH_SERVICE_URL=http://hash-calc:8078
       # Session encryption secret (nuxt-auth-utils). REQUIRED — the app refuses

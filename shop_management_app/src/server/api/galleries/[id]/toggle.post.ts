@@ -2,6 +2,7 @@
 import { db } from '~/lib/db'
 import { galleries } from '~/lib/gallery-schema'
 import { eq } from 'drizzle-orm'
+import { requireGalleryOperator } from '~/server/utils/galleryOperator'
 
 export default defineEventHandler(async (event) => {
   try {
@@ -34,10 +35,8 @@ export default defineEventHandler(async (event) => {
 
     const gallery = galleryResult[0]
 
-    // Check permissions
-    if (user.role !== 'admin' && gallery.createdById !== user.id) {
-      throw createError({ statusCode: 403, statusMessage: 'You do not have permission to toggle this gallery' })
-    }
+    // Admin and user share the workspace. See server/utils/galleryOperator.ts.
+    requireGalleryOperator(user as any)
 
     // Toggle and update
     const updatedGallery = await db.update(galleries)

@@ -100,7 +100,12 @@ import ActivityTable from '@/components/annotations-interest/ActivityTable.vue'
 import AnnotationPanel from '@/components/gallery/AnnotationPanel.vue'
 import { useDashboardEvents } from '@/composables/useDashboardEvents'
 
-definePageMeta({ middleware: 'admin' })
+// Operators (admin OR user), not admin-only. Every endpoint behind this page
+// already rejects guests and serves admin/user — `guests.get.ts`,
+// `activity.get.ts`, `reply.post.ts`, `mark-read.post.ts` and `events.get.ts`
+// all check `role === 'guest'` — so the route was the ONLY thing keeping a
+// `user` out, and it was keeping them out of a page they were meant to use.
+definePageMeta({ middleware: 'operator' })
 
 const route = useRoute()
 const router = useRouter()

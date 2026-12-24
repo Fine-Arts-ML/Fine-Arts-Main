@@ -6,6 +6,7 @@ import { ocAccounts } from '~/lib/auth-schema'
 import { eq, and, asc, or, inArray, isNull, sql } from 'drizzle-orm'
 import { Pool } from 'pg'
 import { getDisplayNameFromData } from '~/server/utils/auth'
+import { canOperateGalleries } from '~/server/utils/galleryOperator'
 
 export default defineEventHandler(async (event) => {
   try {
@@ -34,7 +35,12 @@ export default defineEventHandler(async (event) => {
 
     const gallery = galleryResult[0]
 
-    // Check access
+    // Check access.
+    //
+    // Guests need an explicit grant. Admins and users share the workspace and may
+    // open ANY gallery — the old `createdById !== user.id` branch made every
+    // admin-created gallery read-only for a `user`, which on this instance meant
+    // all of them. See server/utils/galleryOperator.ts.
     if (user.role === 'guest') {
       const accessCheck = await db.select()
         .from(galleryAccess)
@@ -43,11 +49,11 @@ export default defineEventHandler(async (event) => {
           eq(galleryAccess.guestUserId, user.id)
         ))
         .limit(1)
-      
+
       if (!accessCheck[0]) {
         throw createError({ statusCode: 403, statusMessage: 'You do not have access to this gallery' })
       }
-    } else if (user.role !== 'admin' && gallery.createdById !== user.id) {
+    } else if (!canOperateGalleries(user as any)) {
       throw createError({ statusCode: 403, statusMessage: 'You do not have access to this gallery' })
     }
 
