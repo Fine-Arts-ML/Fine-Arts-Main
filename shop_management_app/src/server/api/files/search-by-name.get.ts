@@ -138,25 +138,8 @@ export default defineEventHandler(async (event) => {
     previewUrl: buildPreviewUrl(row.fileId, previewSize),
   }))
 
-  /**
-   * The response stays a BARE ARRAY.
-   *
-   * Wrapping it as `{ files, total }` would be the tidier shape, but two existing
-   * callers consume this endpoint as a list — pages/files.vue (Name Search) and
-   * composables/useLinkFiles.ts — and both would silently start receiving an object
-   * where they expect rows.
-   *
-   * ⚠️ A corpus total was attempted here and REMOVED, in two steps worth recording:
-   *
-   *   1. A response header (X-Total-Count) could not be READ from the client.
-   *      `$fetch(..., { headers: true })` sets REQUEST headers, so ofetch attempts
-   *      `new Headers(true)` and throws "Headers constructor: Argument 1 could not be
-   *      converted…", failing every request.
-   *   2. Wrapping the body as `{ files, total }` would work, but breaks the two
-   *      callers above.
-   *
-   * So a total needs a NEW endpoint that returns it in the body. Do not re-attempt
-   * either of the two above.
-   */
+  // ⚠️ The response stays a BARE ARRAY — two callers consume it as a list, and
+  // a corpus total needs a NEW endpoint (two attempts to squeeze it in here
+  // both failed; do not re-attempt). See §10.6 of the findings document.
   return page
 })

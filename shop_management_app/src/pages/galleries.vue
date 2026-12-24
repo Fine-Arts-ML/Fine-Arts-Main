@@ -9,6 +9,13 @@ import {
   type GalleryAccessEntry,
 } from '~/composables/useGalleries'
 import { useGalleryLayout } from '~/composables/useGalleryLayout'
+
+// NOTE: no route middleware here on purpose. `guest.global.ts` already
+// redirects unauthenticated visitors to /login and guests to /guest, and
+// every gallery endpoint enforces its own role server-side
+// (`requireGalleryOperator()`). Adding `operator` on top would run the
+// middleware's busy-wait on EVERY hard refresh — the exact race that
+// caused the refresh-logout bug.
 import {
   Plus,
   Search,

@@ -28,6 +28,14 @@ services:
       # project-local .data directory when it is not writable. Set it explicitly
       # only to put the job files somewhere other than the app-data volume.
       # - GENERATOR_JOBS_DIR=/app/data/generator-jobs
+      #
+      # Where SERVER SESSIONS are written (nuxt-auth-utils, via nitro storage).
+      # This was `./data/sessions` — relative to the working directory, i.e.
+      # INSIDE the container, not on the app-data volume. Every session therefore
+      # died with the container and a restart logged every user out. It now
+      # defaults to /app/data/sessions, which IS on the volume.
+      # Set this only to relocate session storage.
+      # - SESSIONS_DIR=/app/data/sessions
       # Upper bound on files per run. A run this large is almost certainly a
       # mistaken selection, and it would outlive any request timeout.
       # - GENERATOR_JOB_MAX_FILES=500

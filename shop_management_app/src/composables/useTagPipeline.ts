@@ -17,14 +17,11 @@ export interface CleanedTag {
 /**
  * A picture moving through the pipeline.
  *
- * ⚠️ `file_size` and `last_modified` are REQUIRED, and that is deliberate.
- * A generator job now stores its selection so the Generator page can rebuild its
- * rows after a refresh or a re-login; a restored row therefore has to carry the
- * same fields a scanned one does. Making them optional would let a rebuilt row
- * compile while rendering a blank name and no thumbnail.
- *
- * `tags.vue` re-exports this type as `FileInfo` rather than declaring its own —
- * the two copies had already drifted, and the page's was missing these fields.
+ * ⚠️ `file_size` and `last_modified` are REQUIRED on purpose: a generator job
+ * stores its selection so the Generator page can rebuild rows after a refresh,
+ * and a restored row must carry the same fields a scanned one does.
+ * `tags.vue` re-exports this type rather than declaring its own — the copies
+ * had already drifted. See §10.4 of the findings document.
  */
 export interface FileInfo {
   file_id: string

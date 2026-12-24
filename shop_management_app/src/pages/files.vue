@@ -701,6 +701,11 @@ watch(isBrowseAllMode, (isActive) => {
   }
 }, { immediate: false })
 
+// NOTE: no route middleware on purpose. `guest.global.ts` already redirects
+// unauthenticated visitors to /login and guests to /guest, and every file
+// API enforces its own role server-side. Adding `operator` on top would run
+// the middleware's busy-wait on EVERY hard refresh — the exact race that
+// caused the refresh-logout bug.
 definePageMeta({ layout: 'default' })
 useHead({ title: 'Files - Art Management' })
 </script>

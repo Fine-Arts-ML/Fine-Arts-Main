@@ -1,27 +1,12 @@
 /**
  * Nitro startup plugin: reconcile generator jobs after a restart.
  *
- * WHY THIS EXISTS
- * ---------------
- * A generator job's LOOP lives in this process (see `generatorJobs.ts`), while
- * its RESULTS live on the mounted volume. Those two lifetimes do not match:
- * when the container restarts, every file already finished is still on disk,
- * but the loop that was walking the file list is gone.
+ * A job's LOOP lives in the process while its RESULTS live on the volume, and
+ * those lifetimes do not match. Anything left `running`/`queued` at boot is
+ * marked `interrupted` — never silently resumed, which would mean guessing how
+ * far the previous process got and re-paying for LLM calls.
  *
- * Nothing in the code can tell a running job from a dead one by looking at the
- * file — both say `"status": "running"`. So the honest thing to do at boot is
- * to say so: any job left `running` or `queued` is marked `interrupted`, and
- * the operator sees exactly how far it got instead of a spinner that will never
- * finish.
- *
- * Resuming automatically was rejected deliberately. It would mean guessing how
- * far the previous process got, and re-sending files to the LLM that had
- * already been paid for. `currentIndex` is persisted precisely so a RESUME
- * endpoint can do this explicitly, with the operator choosing which files are
- * left, rather than the server deciding on its own.
- *
- * Nitro plugin naming: files in `server/plugins/` are auto-registered. The
- * `.ts` extension and the `defineNitroPlugin` export are what make it run.
+ * Full narrative: §10.4 of plans/APP-DOCUMENTATION-AND-FINDINGS.md.
  */
 
 import { reconcileInterruptedJobs, isDurable, getJobsDir } from '../utils/generatorJobs'

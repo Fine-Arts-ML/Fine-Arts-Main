@@ -85,7 +85,20 @@ function stopGuestUnreadPolling() {
   }
 }
 
-// Section expand/collapse state — all collapsed by default
+/**
+ * Sidebar hydration rules — two, both learned the hard way:
+ *
+ * 1. Auth-dependent sections are NOT gated by a client flag: the server
+ *    resolves the session during SSR (§10.1), so server and first client
+ *    render agree by construction.
+ * 2. ALL section expand/collapse state changes happen AFTER hydration — in
+ *    `onMounted` only. Browser-only state (localStorage, the live route)
+ *    applied during the first render causes "Hydration children mismatch".
+ *
+ * Full narrative: §10.3 of plans/APP-DOCUMENTATION-AND-FINDINGS.md.
+ */
+
+/** Section expand/collapse state — default all collapsed (see rule 2 above). */
 const sectionState = ref<Record<string, boolean>>({
   shopsFiles: false,
   galleries: false,
@@ -113,7 +126,8 @@ onMounted(() => {
   // Close user menu when clicking outside (added after mount when DOM is ready)
   document.addEventListener('mousedown', handleOutsideClick)
 
-  // Load saved section state from localStorage
+  // Load saved section state HERE, not during setup — see the hydration
+  // rules docblock above and §10.3 of the findings document.
   try {
     const saved = localStorage.getItem('sidebarSections')
     if (saved) {

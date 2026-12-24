@@ -202,12 +202,9 @@ export function useGeneratorJob() {
   /**
    * Open the live progress stream. Safe to call more than once.
    *
-   * ⚠️ The server must name every frame (`event: progress`, `event: result`,
-   * `event: status`). `EventSource` sends an UNNAMED frame to the generic
-   * `message` event and **ignores it for every named listener** — so a bare
-   * `data: {…}` reaches none of the three handlers below, and the page appears
-   * frozen until a manual refresh re-reads the job. That is exactly the bug this
-   * comment now guards against; see `events.get.ts`.
+   * ⚠️ The server must name every frame (`event: progress|result|status`) —
+   * EventSource ignores unnamed frames for named listeners. See §10.4 of the
+   * findings document and `events.get.ts`.
    */
   function subscribe(jobId: string): void {
     unsubscribe()

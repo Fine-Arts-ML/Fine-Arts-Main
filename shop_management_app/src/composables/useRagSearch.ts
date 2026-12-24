@@ -1,20 +1,12 @@
 /**
- * Composable for RAG (Retrieval-Augmented Generation) semantic search.
+ * Composable for RAG semantic search — two endpoints, one state machine
+ * (operators: /api/files/rag-search; guests: /api/galleries/search), so
+ * `endpoint` and `transform` are configurable instead of duplicating the
+ * observer/offset/threshold machinery.
  *
- * Provides natural language search over files using TF-IDF weighted embeddings.
- * Supports infinite scroll pagination with similarity threshold filtering.
- *
- * TWO ENDPOINTS, ONE STATE MACHINE (2026-12-23)
- * Operators search every indexed file via /api/files/rag-search; guests search only
- * the galleries granted to them via /api/galleries/search. The two differ in scoping
- * and in response shape, so `endpoint` and `transform` are configurable.
- *
- * This is deliberately NOT a second composable for the guest page: the observer
- * re-arming, offset bookkeeping and threshold threading are the awkward parts, and
- * duplicating them is how two copies come to disagree.
- *
- * ⚠️ The returned object is a `reactive()` OBJECT, not a ref. Read `state.results`,
- * never `state.value.results` — doing the latter yields `undefined` forever.
+ * ⚠️ The returned object is a `reactive()` OBJECT, not a ref — read
+ * `state.results`, never `state.value.results`. See §10.7 of the findings
+ * document.
  */
 
 import { reactive } from 'vue'

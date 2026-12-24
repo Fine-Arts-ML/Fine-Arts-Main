@@ -1,19 +1,9 @@
 /**
- * Guest Route Middleware
- * Protects admin/user routes from guest access.
- * Guests are redirected to /guest (the guest portal).
- * Registered as a global middleware (guest.global.ts).
+ * Guest Route Middleware — global navigation guard.
+ * Redirects unauthenticated visitors to /login and guests to /guest.
  *
- * Auth-state handling:
- * On a HARD PAGE REFRESH the client-side user state starts empty and is
- * re-populated asynchronously by the auth plugin (`plugins/auth.ts`) via
- * `/api/auth/session`. This middleware MUST await that check before making
- * any routing decision — otherwise `user` is still null and every refresh
- * would incorrectly redirect authenticated users to /login.
- *
- * A shared in-flight promise (module scope) guarantees a single session
- * check per page load, even though both `useAuth()` and this middleware
- * want to trigger one.
+ * ⚠️ The redirect logic MUST NEVER RUN DURING SSR (see the guard below).
+ * Full narrative: §10.1 of plans/APP-DOCUMENTATION-AND-FINDINGS.md.
  */
 
 export default defineNuxtRouteMiddleware(async (to, from) => {
@@ -21,11 +11,11 @@ export default defineNuxtRouteMiddleware(async (to, from) => {
 
   const currentPath = to.path
 
-  // Ensure auth state is resolved before routing decisions.
+  // Ensure auth state is resolved before routing decisions (client-side only;
+  // see the SSR guard below). With the single SSR session writer this wait is
+  // normally a no-op, kept as a safety net.
   if (!user.value) {
     if (isLoading.value) {
-      // A session check is already in flight (started by useAuth()/the auth
-      // plugin during app init). Wait for it instead of firing a duplicate.
       const start = Date.now()
       while (isLoading.value && Date.now() - start < 5000) {
         await new Promise((r) => setTimeout(r, 50))
@@ -37,6 +27,13 @@ export default defineNuxtRouteMiddleware(async (to, from) => {
         console.error('[guest-middleware] Session check failed:', e)
       }
     }
+  }
+
+  // ⚠️ THIS MUST NEVER RUN DURING SSR — measured: /shops returned a 302 to
+  // /login identically WITH and WITHOUT a valid cookie. The API boundary
+  // (aa-auth.ts, 401/200) is the real one. See §10.1 of the findings doc.
+  if (import.meta.server) {
+    return
   }
 
   // If still no user after check, redirect to login

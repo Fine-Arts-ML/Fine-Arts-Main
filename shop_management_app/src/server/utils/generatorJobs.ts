@@ -1,42 +1,18 @@
 /**
  * Server-side generator job store.
  *
- * WHY THIS EXISTS
- * ----------------
- * The generator loop used to live in the browser: `tags.vue` ran a `for` loop
- * that awaited one HTTP request per file, and stored every result in a Nuxt
- * `useState()` Map. That has three consequences, all of them data loss:
+ * The generator loop runs HERE (Nitro), not in the browser: every completed
+ * file is appended to a job record on the mounted Docker volume, so a run
+ * survives logout/refresh/closed tab. The browser is a viewer.
  *
- *   1. Navigating away, logging out, or closing the tab kills the loop.
- *   2. Nothing is written to the database until the operator presses "Stage",
- *      so every generated tag/description/caption from the run is discarded —
- *      having already cost real LLM spend.
- *   3. There is no way to see what a run did once the page is gone.
- *
- * The loop now runs HERE, in the Nitro server process, and every completed file
- * is appended to a job record on the mounted Docker volume. The browser becomes
- * a viewer: it subscribes to progress and can be closed at any time without
- * affecting the run.
- *
- * WHERE RESULTS LIVE
- * ------------------
- *   - JSON on the volume (default `/app/data/generator-jobs/`, override with
- *     GENERATOR_JOBS_DIR). This is the durable copy. No new database table —
- *     nothing here touches Nextcloud.
- *   - A process-local `Map` for the job that is RUNNING, because an async loop
- *     cannot be resumed inside a JSON file. On boot any `running` job found on
- *     disk is marked `interrupted` rather than silently resumed: resuming would
- *     mean guessing how far the previous process got.
- *
- * This mirrors `aiSettings.ts` — same volume, same atomic write (temp file +
- * rename), same "read the file fresh" access pattern.
- *
- * PUSHING TO NEXTCLOUD IS A SEPARATE, EXPLICIT ACT
- * ------------------------------------------------
- * Nothing in this file writes to the database. Moving a job's results into
- * Nextcloud (`oc_systemtag`, `bre_descriptions`, `bre_captions`) still goes
- * through `staging/push` → `staging/push-to-db`, and only when the operator
- * chooses to.
+ * ⚠️ Design decisions worth knowing before editing (full narrative: §10.4 of
+ * plans/APP-DOCUMENTATION-AND-FINDINGS.md):
+ *   - JSON on the volume is the durable copy; a process-local Map holds the
+ *     RUNNING job; boot marks orphans `interrupted`, never resumes.
+ *   - AI credentials live in a WeakMap, never on the job (it is serialised
+ *     to JSON after every file — a field would write the API key to disk).
+ *   - Nothing here writes to the database; pushing to Nextcloud is a separate,
+ *     explicit operator act via staging/push → staging/push-to-db.
  */
 
 import { promises as fs, accessSync, constants } from 'node:fs'
@@ -161,15 +137,10 @@ const running = new Map<string, RunningJob>()
 const CONTAINER_DIR = '/app/data/generator-jobs'
 
 /**
- * Directory for job files on the mounted volume.
- *
- * The same writability probe `aiSettings.ts` uses: `/app/data` exists in the
- * container (the `app-data` volume), and in local dev it usually does not, so
- * development falls back to a project-local `.data` directory.
- *
- * ⚠️ If neither location is writable, jobs still RUN but are not DURABLE.
- * `isDurable()` reports which is in effect so the UI can say so instead of
- * silently implying a restart is safe.
+ * Directory for job files on the mounted volume — same writability probe
+ * `aiSettings.ts` uses. If neither location is writable, jobs still RUN but
+ * are not DURABLE; `isDurable()` reports which so the UI can say so.
+ * See §10.4 of the findings document.
  */
 export function getJobsDir(): string {
   if (process.env.GENERATOR_JOBS_DIR) return process.env.GENERATOR_JOBS_DIR

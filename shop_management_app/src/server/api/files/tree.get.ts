@@ -1,55 +1,14 @@
 /**
- * File Browser Tree API
+ * File Browser Tree API — ONE request for the whole tree, where the tree used
+ * to make one request per directory (71 round-trips, each opening its own
+ * `new Pool()`). The tree stays COMPLETE on purpose: the coverage filter must
+ * see into collapsed folders.
  *
- * ONE request for the whole tree, where the tree used to make one request per
- * directory.
+ * ⚠️ The three file-id columns are NOT the same type and the casts are load
+ *    bearing (bigint vs varchar — dropping one raises
+ *    `operator does not exist: bigint = text`). The scope clause FAILS CLOSED.
  *
- * WHY
- * ---
- * FileBrowserTree used to walk the tree recursively on mount: `preloadChildren()`
- * called /api/settings/rag-index/list-files once per directory, and
- * `toggleExpand()` did the same for every descendant. On this instance that is
- * 71 HTTP round-trips before the operator has clicked anything, and each
- * request opened its own `new Pool()` (see APP-DOCUMENTATION-AND-FINDINGS §8.3).
- *
- * The tree needs to be COMPLETE, not lazy: the coverage filter has to be able to
- * see into collapsed folders, because captions and descriptions are sparse today
- * only because the annotation pipeline has not filled them in yet. A filter that
- * could only search expanded folders would be worse than no filter once the
- * corpus is annotated. So completeness stays — the transport stops being 71 calls.
- *
- * WHAT IT RETURNS
- * ---------------
- * Flat rows, one per picture in scope, each carrying:
- *   - the folder hierarchy (via `path`, which the client assembles)
- *   - the three coverage booleans the indicator draws
- *
- * Measured on the live database: 1,572 rows with all three coverage lookups
- * resolve in ~11ms. The 71 requests it replaces cost more in round-trips alone.
- *
- * COVERAGE
- * --------
- * Three EXISTS subqueries, all against tables in the SAME database as
- * oc_filecache, so this is one connection and no cross-database join:
- *
- *   tags         oc_systemtag_object_mapping (objecttype='files')
- *   caption      bre_gallery_image_captions.file_id
- *   description  bre_descriptions.file_id
- *
- * ⚠️ The three file-id columns are NOT the same type, and the casts are load
- *    bearing:
- *      oc_filecache.fileid                  bigint
- *      bre_gallery_image_captions.file_id   bigint   — direct comparison
- *      bre_descriptions.file_id             varchar  — needs ::text
- *      oc_systemtag_object_mapping.objectid varchar  — needs ::text
- *    Comparing a bigint to a text column raises
- *    `operator does not exist: bigint = text`. Never drop a cast here.
- *
- * SCOPE
- * -----
- * buildFileBrowserScopeClause() FAILS CLOSED: with no folders configured under
- * App Settings → Browse it returns null and this endpoint returns an empty tree
- * rather than every image in the instance.
+ * Full narrative: §10.6 of plans/APP-DOCUMENTATION-AND-FINDINGS.md.
  */
 
 import { db } from '~/lib/db'

@@ -1,34 +1,13 @@
 /**
  * One permission rule for the gallery tooling: **admin and user are the same.**
  *
- * WHY THIS EXISTS
- * ---------------
- * Fourteen endpoints each carried their own copy of the same guard:
+ * The gallery tooling is a shared workspace, so the old per-endpoint
+ * "is this YOUR gallery" ownership guard was the wrong question. Guests remain
+ * excluded everywhere — they reach galleries through `getAccessibleGalleryIds()`
+ * in `guestScope.ts`, a different question.
  *
- * ```ts
- * if (user.role !== 'admin' && gallery.createdById !== user.id) throw 403
- * ```
- *
- * That line answers a different question than the one being asked. It means
- * "is this YOUR gallery", which is the *ownership* model. But the gallery tooling
- * is a **shared workspace**: an operator is expected to see what a colleague
- * added, open a gallery they did not create, and curate it. Applied to operators,
- * the guard made every gallery created by an admin read-only for a `user` — and
- * since every gallery on this instance was admin-created, a `user` could not edit
- * anything at all.
- *
- * So the rule is now: **any admin or user may do anything to any gallery,
- * including deleting it.** Guests remain excluded everywhere; they reach galleries
- * through `getAccessibleGalleryIds()` in `guestScope.ts`, which is a different
- * question ("what may this guest SEE") and is not widened by anything here.
- *
- * ONE DEFINITION, NOT FOURTEEN
- * ----------------------------
- * This is the same argument [`requireRole.ts`](./requireRole.ts) makes for the API
- * layer in general: near-identical duplicated guards are how one copy drifts. The
- * twelve that existed had already drifted — the likes/claims/annotations handlers
- * correctly allowed `user` through, while the gallery-write handlers did not, so
- * the same gallery was editable in one surface and read-only in another.
+ * Full narrative — the fourteen drifted copies and why one definition wins:
+ * §10.5 of plans/APP-DOCUMENTATION-AND-FINDINGS.md.
  *
  * @example
  *   requireGalleryOperator(event)          // throws 401/403

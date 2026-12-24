@@ -23,24 +23,19 @@ export default defineEventHandler(async (event) => {
   // API routes under /api/ (except public ones) require auth
   // Frontend pages (except /login) require auth
   const isApiRoute = path.startsWith('/api/') && !isPublic
-  const isFrontendPage = !path.startsWith('/api/') && path !== '/login' && !path.startsWith('/_nuxt')
-
-  if (isApiRoute || isFrontendPage) {
+  // ⚠️ FRONTEND PAGES ARE DELIBERATELY NOT GATED HERE — measured: the page
+  // redirect fired even with a valid cookie. The app gates pages on the
+  // client; the API gating below is the real boundary. Full narrative:
+  // §10.1 of plans/APP-DOCUMENTATION-AND-FINDINGS.md.
+  //
+  // `isFrontendPage` is gone rather than set to `false` — a constant that is
+  // always false invites the next reader to "fix" it back.
+  if (isApiRoute) {
     // getUserSession is auto-imported by nuxt-auth-utils
     const session = await getUserSession(event)
-    
+
     if (!session?.user?.id) {
-      // Return 401 for API routes
-      if (isApiRoute) {
-        throw createError({ statusCode: 401, statusMessage: 'Unauthorized' })
-      }
-      
-      // Redirect to login for frontend pages
-      if (event.node.res.writableEnded) {
-        return
-      }
-      
-      return sendRedirect(event, '/login')
+      throw createError({ statusCode: 401, statusMessage: 'Unauthorized' })
     }
 
     // Get user account details and attach to context
@@ -53,12 +48,7 @@ export default defineEventHandler(async (event) => {
 
     if (!appUsers.length || !appUsers[0].isActive) {
       await clearUserSession(event)
-      
-      if (isApiRoute) {
-        throw createError({ statusCode: 401, statusMessage: 'Unauthorized' })
-      }
-      
-      return sendRedirect(event, '/login')
+      throw createError({ statusCode: 401, statusMessage: 'Unauthorized' })
     }
 
     const appUser = appUsers[0]

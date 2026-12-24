@@ -55,18 +55,9 @@ export default defineEventHandler(async (event: any) => {
     'X-Accel-Buffering': 'no',
   })
 
-  /**
-   * ⚠️ NAMED EVENTS ARE MANDATORY HERE, AND THIS WAS THE BUG.
-   *
-   * `EventSource` dispatches an UNNAMED frame to the generic `message` event and
-   * **ignores it for every named listener**. The client registers
-   * `addEventListener('progress' | 'result' | 'status', …)`, so a bare
-   * `data: {…}` frame reached none of them — the stream stayed open, the server
-   * kept working, and the page never moved until a manual refresh re-read the job
-   * from disk.
-   *
-   * The fix is `event: <type>` on every frame, matching the listener names.
-   */
+  // ⚠️ NAMED EVENTS ARE MANDATORY: EventSource ignores unnamed frames for
+  // named listeners, so every frame must carry `event: <type>`. This was the
+  // SSE bug. See §10.4 of the findings document.
   const send = (payload: any) => {
     try {
       res.write(`event: ${payload.type}\ndata: ${JSON.stringify(payload)}\n\n`)

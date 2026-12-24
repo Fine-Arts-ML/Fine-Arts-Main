@@ -33,6 +33,17 @@ RUN addgroup --system --gid 1001 nodejs && \
 # Copy built application from build stage
 COPY --from=build --chown=nuxtjs:nodejs /app/.output ./.output
 
+# Writable directory for runtime state on the `app-data` volume:
+#   - /app/data/sessions  — server sessions (nuxt-auth-utils). Was `./data/sessions`,
+#                           i.e. INSIDE the container, so every session died with it
+#                           and a restart logged every user out.
+#   - /app/data/generator-jobs — generator job records.
+#
+# Owned by the runtime user, because a volume mounted over this path takes the
+# image's ownership on first use — and the container runs as `nuxtjs` (uid 1001).
+RUN mkdir -p /app/data/sessions /app/data/generator-jobs && \
+    chown -R nuxtjs:nodejs /app/data
+
 # Install curl for healthchecks
 RUN apk add --no-cache curl
 
